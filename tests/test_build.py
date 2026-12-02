@@ -40,3 +40,33 @@ def test_version_option(capsys):
         parse_args(["remi", "--version"])
     assert e.value.code == 0
     assert remi.__version__ in capsys.readouterr().out
+
+
+def test_runtime_requirements_follow_pyproject():
+    b = load_build()
+    reqs = b.runtime_requirements()
+    assert any(r.startswith("requests") for r in reqs)
+    assert any(r.startswith("pystray") for r in reqs)
+
+
+def test_third_party_licenses(tmp_path):
+    b = load_build()
+    f = tmp_path / "THIRD_PARTY_LICENSES.txt"
+    # 依存をたどる(requests → urllib3・idna など)。Windows 用のライブラリは、ほかの環境では含めない
+    no_text = b.write_third_party_licenses(f, ["requests", "no-such-lib; sys_platform == 'nonexistent'"])
+    text = f.read_text(encoding="utf-8")
+    assert f"included in Remi {remi.__version__}" in text
+    for name in ("requests", "urllib3", "idna", "certifi"):
+        assert f"\n{name} " in text
+        assert name not in no_text
+    assert "Apache License" in text  # requests のライセンス文そのもの
+    assert "Source: https://" in text
+    assert "no-such-lib" not in text
+
+
+def test_third_party_licenses_missing_library_stops_build(tmp_path):
+    import pytest
+
+    b = load_build()
+    with pytest.raises(SystemExit, match="no-such-lib"):
+        b.write_third_party_licenses(tmp_path / "x.txt", ["no-such-lib"])

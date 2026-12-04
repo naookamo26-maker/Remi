@@ -309,6 +309,9 @@ class ServerSync:
             result.changed_issue_ids.add(issue_id)  # 変更履歴の表示(名前)が変わった
         if first_fetch:
             self.issues.apply_read_baseline(self.server_id, issue_id)
+            # 初めての取得は、コメントも添付もなくても、画面の「取得中」を「取得済み」に変える必要がある
+            # (知らせないと、ほかの変化が届くまで「取得中」が出続ける)
+            result.changed_issue_ids.add(issue_id)
         self._unconfirmed[issue_id] = data.get("updated_on")
         # 新しいコメントだけでなく、コメントの編集・削除や添付の追加・削除も、画面を更新させる
         if new_ids or self._snapshot(issue_id) != before:

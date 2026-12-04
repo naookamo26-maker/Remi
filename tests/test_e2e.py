@@ -595,6 +595,21 @@ def test_f5_refetches_open_issue_without_reloading(page, remi, fake):
     assert not page.errors, page.errors
 
 
+def test_issue_without_comments_stops_loading_after_first_fetch(page, remi, fake, db):
+    """コメントも添付もないチケットを初めて開いたら、取得が終わった時点で「読み込んでいます」を消す。"""
+    seed(fake)
+    add_server(remi, fake)
+    with db.tx() as c:  # #11(コメントなし)の履歴を、まだ取得していない状態に戻す
+        c.execute("UPDATE issues SET journals_synced_on = NULL WHERE issue_id = 11")
+    page.goto(remi.server.start_url)
+    page.locator(".issue", has_text="メールの宛先を追加したい").click()
+    conv = page.locator(".pane-conv")
+    playwright_api.expect(conv.locator("h1")).to_contain_text("メールの宛先を追加したい")
+    playwright_api.expect(conv.locator(".system.loading")).to_have_count(0, timeout=8000)
+    assert remi.ctx.issues.journals_synced(1, 11)
+    assert not page.errors, page.errors
+
+
 def test_list_keys_search_shortcut_and_lightbox(page, remi, fake):
     seed(fake)
     add_server(remi, fake)

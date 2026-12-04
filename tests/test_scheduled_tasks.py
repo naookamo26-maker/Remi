@@ -122,6 +122,40 @@ def test_interval_and_startup_run(db):
     assert s2.run_due() == ["hourly"]
 
 
+def test_logs_show_whether_tasks_are_configured(monkeypatch, tmp_path, caplog):
+    """実行されないときに、設定がないのか、時刻を待っているのかをログで区別できる。"""
+    caplog.set_level("INFO", logger=st.__name__)
+    monkeypatch.setattr(st, "TASKS_FILE", tmp_path / "scheduled_tasks.json")
+    monkeypatch.delitem(sys.modules, st.EMBEDDED_MODULE, raising=False)
+    st.load_tasks()
+    assert "no scheduled tasks are configured" in caplog.text
+    (tmp_path / "scheduled_tasks.json").write_text(json.dumps({"tasks": [task(), task(name="u")]}), encoding="utf-8")
+    st.load_tasks()
+    assert "scheduled tasks loaded: 2" in caplog.text
+
+
+def test_describe_shows_last_and_next_run(db, monkeypatch, caplog):
+    monkeypatch.setattr(st, "_fmt", lambda ts: f"T{int(ts)}")
+    settings = Settings(db)
+    clock = Clock()
+    clock.now = 100_000
+    tasks = [ScheduledTask("new", ("x",), 60), ScheduledTask("boot", ("x",), 60, run_at_startup=True),
+             ScheduledTask("waiting", ("x",), 60), ScheduledTask("late", ("x",), 60)]
+    settings.set("scheduled_task_last_run:boot", 99_000)
+    settings.set("scheduled_task_last_run:waiting", 99_000)
+    settings.set("scheduled_task_last_run:late", 90_000)
+    s = TaskScheduler(settings, tasks, base=Path("."), runner=lambda t, b: None, clock=clock)
+    assert s.describe() == [
+        "scheduled task new: every 60 min, never run, next run at T103600",
+        "scheduled task boot: every 60 min, last run T99000, next run at startup",
+        "scheduled task waiting: every 60 min, last run T99000, next run at T102600",
+        "scheduled task late: every 60 min, last run T90000, next run now (overdue)",
+    ]
+    caplog.set_level("INFO", logger=st.__name__)
+    s.run_due(startup=True)
+    assert "scheduled task late: running" in caplog.text and "scheduled task waiting: running" not in caplog.text
+
+
 def test_failing_task_does_not_stop_others(db):
     def runner(t, b):
         if t.name == "bad":

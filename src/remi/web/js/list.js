@@ -29,6 +29,8 @@ export class IssueList {
   constructor(app) {
     this.app = app;
     this.issues = [];
+    /** @type {import("./types.js").NewsSummary[]} ツリーで「ニュース」を選んでいるときの一覧(設計書 §5.6) */
+    this.newsItems = [];
     /** サーバーが返した並び(未読を上にしたもの) */
     this.raw = [];
     /** 並び順の上で「未読」として扱うチケット(読んで既読になっても、会話を開いている間は元の位置に置く) */
@@ -128,6 +130,11 @@ export class IssueList {
     return this.app.selection.kind === "version";
   }
 
+  /** ツリーで「ニュース」を選んでいるか。一覧はニュースになり、検索と表示密度だけを使う */
+  get isNews() {
+    return this.app.selection.kind === "news";
+  }
+
   searchText() {
     return this.app.settings.list_search || "";
   }
@@ -179,8 +186,25 @@ export class IssueList {
       || GROUPS.some((g) => g !== "status" && this.selected(g).length);
   }
 
-  async refresh() {
+  /** 一覧を読み直す。最後に始めた読み直しは lastRefresh で待てる(通知から開いたとき、一覧にあるかを正しく判定するため) */
+  refresh() {
+    const p = this.refreshNow();
+    this.lastRefresh = p.catch(() => {});
+    return p;
+  }
+
+  async refreshNow() {
     const sel = this.app.selection;
+    if (sel.kind === "news") {
+      const token = Symbol();
+      this._token = token;
+      const res = await call("listNews", { serverId: sel.serverId, projectId: sel.projectId, search: this.searchText() });
+      if (this._token !== token) return;
+      this.condKey = "";
+      this.newsItems = res.news;
+      this.render();
+      return;
+    }
     const f = this.filters();
     const st = this.status();
     const so = this.sort();
@@ -228,6 +252,7 @@ export class IssueList {
   }
 
   render() {
+    if (this.isNews) return this.renderNews();
     this.issues = this.stabilize(this.raw);
     const { title, crumb } = this.app.selectionLabels();
     this.title.textContent = title;
@@ -244,6 +269,8 @@ export class IssueList {
       b.setAttribute("aria-pressed", String(b.dataset.value === rel));
       b.hidden = !shown.includes(b.dataset.value);
     }
+    // ニュースのときに隠したボタンを戻す
+    for (const b of [this.sortButton, this.filterButton, this.presetButton]) b.hidden = false;
     // 絞り込める関係が1つだけなら「すべて」と同じなので、ボタンごと隠す。バージョンでは関係で絞り込まない
     this.relationGroup.hidden = shown.length <= 2 || this.version;
     this.renderButtons();
@@ -290,6 +317,49 @@ export class IssueList {
         compact ? null : h("div", { class: "line3" },
           it.relations.map((r) => h("span", { class: "tag" }, t(RELATION_LABELS[r]))),
           preview ? h("span", { class: "preview" }, preview) : null)));
+    }
+    this.el.scrollTop = scroll;
+  }
+
+  /** ニュースの一覧。行は「投稿者・時刻・新着」「題名」「概要」。並べ替え・絞り込み・プリセットは使わない */
+  renderNews() {
+    const items = this.newsItems;
+    const { title, crumb } = this.app.selectionLabels();
+    this.title.textContent = title;
+    const countText_ = t("list.count", { count: items.length });
+    this.crumbPath.textContent = crumb;
+    this.crumbRow.hidden = !crumb;
+    this.crumbRow.title = crumb;
+    this.count.textContent = countText_;
+    this.count.dataset.short = String(items.length);
+    this.crumb.title = countText_;
+    this.relationGroup.hidden = true;
+    for (const b of [this.sortButton, this.filterButton, this.presetButton]) b.hidden = true;
+    this.renderButtons();
+    this.renderChips();
+    const compact = this.compact();
+    this.el.classList.toggle("compact", compact);
+    const scroll = this.el.scrollTop;
+    clear(this.el);
+    if (!items.length) {
+      this.el.append(h("li", { class: "empty" }, this.searchText().trim() ? t("list.noMatches") : t("list.newsEmpty")));
+      return;
+    }
+    const cur = this.app.currentNews;
+    for (const it of items) {
+      const selected = !!cur && cur.serverId === it.serverId && cur.newsId === it.newsId;
+      this.el.append(h("li", {
+        class: ["issue", "news-item", it.unread ? "unread" : "", selected ? "selected" : ""].join(" "),
+        role: "option", "aria-selected": String(selected), dataset: { server: it.serverId, news: it.newsId },
+        onClick: () => this.app.openNews(it.serverId, it.newsId),
+      },
+        h("div", { class: "line1" },
+          h("span", { class: "author" }, it.authorName),
+          h("span", { class: "spacer" }),
+          it.createdOn ? this.timeEl(it.createdOn) : null,
+          it.unread ? h("span", { class: "badge news-new" }, t("list.newsNew")) : null),
+        h("div", { class: "subject" }, it.title),
+        compact || !it.summary ? null : h("div", { class: "line3" }, h("span", { class: "preview" }, it.summary))));
     }
     this.el.scrollTop = scroll;
   }
@@ -384,8 +454,9 @@ export class IssueList {
   }
 
   renderChips() {
-    const chips = this.conditionChips();
-    const preset = this.matchedPreset();
+    // ニュースでは、検索の条件だけを出す(ほかの条件はニュースには効かない)
+    const chips = this.isNews ? this.conditionChips().filter((c) => c.kind === "search") : this.conditionChips();
+    const preset = this.isNews ? null : this.matchedPreset();
     clear(this.chipsEl);
     this.chipsEl.hidden = !chips.length && !preset;
     // いまの条件がプリセットと同じなら、その名前を先頭に出す(外すボタンはない。条件を変えると消える)
@@ -398,7 +469,7 @@ export class IssueList {
         h("span", { class: "t" }, c.label),
         h("button", { type: "button", "aria-label": t("list.chip.remove", { name: c.name }), onClick: c.onRemove }, icon("close"))));
     }
-    if (chips.length) this.chipsEl.append(h("button", { type: "button", class: "link", onClick: () => this.resetAll() }, t("list.f.clearAll")));
+    if (chips.length && !this.isNews) this.chipsEl.append(h("button", { type: "button", class: "link", onClick: () => this.resetAll() }, t("list.f.clearAll")));
   }
 
   /** 設定をまとめて保存して、一覧を読み直す */
@@ -682,8 +753,11 @@ export class IssueList {
 
   markSelected() {
     const cur = this.app.current;
+    const news = this.app.currentNews;
     for (const li of this.el.querySelectorAll(".issue")) {
-      const on = !!cur && Number(li.dataset.server) === cur.serverId && Number(li.dataset.issue) === cur.issueId;
+      const on = li.dataset.news
+        ? !!news && Number(li.dataset.server) === news.serverId && Number(li.dataset.news) === news.newsId
+        : !!cur && Number(li.dataset.server) === cur.serverId && Number(li.dataset.issue) === cur.issueId;
       li.classList.toggle("selected", on);
       li.setAttribute("aria-selected", String(on));
       if (on) li.scrollIntoView({ block: "nearest" });
@@ -692,6 +766,17 @@ export class IssueList {
 
   // ↑↓: 前後のチケット、Home/End: 先頭・末尾のチケットを開く
   onKey(e) {
+    if (this.isNews) {
+      const items = this.newsItems;
+      const cur = this.app.currentNews;
+      const idx = items.findIndex((n) => cur && n.serverId === cur.serverId && n.newsId === cur.newsId);
+      const next = { ArrowDown: idx + 1, ArrowUp: idx - 1, Home: 0, End: items.length - 1 }[e.key];
+      if (next === undefined) return;
+      e.preventDefault();
+      const it = items[Math.max(0, Math.min(items.length - 1, next))];
+      if (it) this.app.openNews(it.serverId, it.newsId);
+      return;
+    }
     const last = this.issues.length - 1;
     const cur = this.app.current;
     const idx = this.issues.findIndex((i) => cur && i.serverId === cur.serverId && i.issueId === cur.issueId);

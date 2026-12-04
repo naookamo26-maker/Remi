@@ -196,6 +196,8 @@
   "list.filter.watching": "Watching",
   "list.group": "Group",
   "list.label": "Issues",
+  "list.newsEmpty": "No news.",
+  "list.newsNew": "New",
   "list.noMatches": "No issues match the current conditions.",
   "list.preset.conditions": "Conditions to save",
   "list.preset.current": "Preset \"{name}\"",
@@ -257,7 +259,16 @@
   "menu.openInBrowser": "Open in external browser",
   "menu.openRedmine": "Open in Remi",
   "menu.showVersions": "Show milestones",
+  "menu.watchNews": "Watch news",
+  "news.select": "Select a news item to read it.",
+  "news.summary": "Summary",
   "notify.body": "{user}: {notes}",
+  "notify.newsCaption": "News in {project} · {user}",
+  "notify.newsMany": {
+    "one": "📢 {count} new news item",
+    "other": "📢 {count} new news items"
+  },
+  "notify.newsTitle": "📢 {title}",
   "notify.others": {
     "one": "and {count} more new comment",
     "other": "and {count} more new comments"
@@ -294,6 +305,7 @@
     "other": "{count} minutes"
   },
   "server.name": "Display name",
+  "server.news": "News",
   "server.notGuessed": "Could not guess the text formatting from recent comments. Choose the same setting as in Redmine.",
   "server.notifications": "Notifications",
   "server.notifyNew": "Notify me of new comments on this server",
@@ -307,6 +319,7 @@
   "server.syncAndNotify": "Sync and notifications",
   "server.test": "Test connection",
   "server.textFormat": "Text formatting",
+  "server.watchNews": "Watch news (the default when a project’s setting is Inherit)",
   "settings.addServer": "Add server…",
   "settings.appearance": "Appearance",
   "settings.autostart": "Start Remi when I sign in to Windows",
@@ -366,7 +379,7 @@
   "tree.all": "All",
   "tree.allServers": "All servers",
   "tree.cannotSync": "Cannot sync.",
-  "tree.changedInside": "Unread comments or version changes inside",
+  "tree.changedInside": "Unread comments, news or version changes inside",
   "tree.closedVersions": "Closed versions ({count})",
   "tree.hideEmptyProjects": "Hide again",
   "tree.label": "Servers and projects",
@@ -375,6 +388,11 @@
   "tree.loadingVersions": "Loading roadmaps…",
   "tree.navBack": "Back to the previous selection (Alt+Left)",
   "tree.navForward": "Forward to the next selection (Alt+Right)",
+  "tree.news": "News",
+  "tree.newsUnread": {
+    "one": "{count} unread news item",
+    "other": "{count} unread news items"
+  },
   "tree.noAccess": "You do not have access to this project",
   "tree.noServers": "No servers yet. Use “Add server” above.",
   "tree.openServerSettings": "Open server settings",

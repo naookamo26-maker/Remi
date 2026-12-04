@@ -46,6 +46,7 @@ METADATA_INTERVAL = 6 * 3600  # プロジェクト一覧・マスタ。めった
 MANUAL_METADATA_MIN_AGE = 900  # 「今すぐ同期」では、これより古ければプロジェクト一覧・マスタも取り直す
 RECONCILE_INTERVAL = 3600
 VERSIONS_MIN_INTERVAL = 300  # バージョンの監視の最短間隔(秒)。チケットの差分同期より軽く回す
+NEWS_MIN_INTERVAL = 300  # ニュースの監視の最短間隔(秒)。/news.json を1回呼ぶだけ
 DELETE_CHECK_INTERVAL = 24 * 3600
 INACTIVE_FACTOR = 2
 BACKOFF_BASE = 30
@@ -69,6 +70,7 @@ class Schedule:
     open_issue: float = 0.0
     reconcile: float = 0.0
     versions: float = 0.0
+    news: float = 0.0
     delete_check: float = 0.0
     backoff_until: float = 0.0
     failures: int = 0
@@ -131,7 +133,7 @@ class ServerWorker(threading.Thread):
                         self._stopping.set()
                     except Exception:  # noqa: BLE001 - 予期しないエラーでもワーカーは止めない
                         log.exception("unexpected error in sync worker %s (%s)", self.server_id, cmd)
-                    if cmd in ("sync_now", "sync_versions", "open"):
+                    if cmd in ("sync_now", "sync_versions", "sync_news", "open"):
                         next_tick = 0.0  # 次の刻みを待たず、すぐ始める(開いたチケットは、すぐ取得する)
                     continue  # 続けて届いた依頼を先に処理する
                 try:
@@ -193,6 +195,7 @@ class ServerWorker(threading.Thread):
                 self.bus.set_activity(self.server_id, "sync", True)
             self.sched.changes = 0
             self.sched.versions = 0
+            self.sched.news = 0
             # バックオフ中でも1回は試す(VPNをつなぎ直したときなど)。失敗の回数は残すので、また失敗すれば
             # 前より長く待つ。連打は、同期している間は SyncManager.sync_now が受け付けないことで抑える
             self.sched.backoff_until = 0
@@ -201,6 +204,10 @@ class ServerWorker(threading.Thread):
             self.sched.versions = 0
             self.sched.backoff_until = 0
             self.bus.set_activity(self.server_id, "versions", True)
+        elif cmd == "sync_news":
+            # プロジェクト・サーバーの「ニュースを監視する」を変えたとき: ニュースだけをすぐ確かめる
+            self.sched.news = 0
+            self.sched.backoff_until = 0
         elif cmd == "open":
             (issue_id,) = args
             self.open_issue = issue_id
@@ -402,6 +409,14 @@ class ServerWorker(threading.Thread):
                 self.bus.publish("versionsChanged", serverId=self.server_id, versionIds=sorted(rest))
             self.sched.versions = now + jittered(self._interval(max(server.poll_interval, VERSIONS_MIN_INTERVAL)))
             did_network = True
+        if now >= self.sched.news:
+            news = sync.sync_news()
+            if news.changed_ids:
+                self.bus.publish("newsChanged", serverId=self.server_id, newsIds=sorted(news.changed_ids))
+            if news.new_news:
+                self.bus.publish("newNews", serverId=self.server_id, news=news.new_news)
+            self.sched.news = now + jittered(self._interval(max(server.poll_interval, NEWS_MIN_INTERVAL)))
+            did_network = did_network or news.fetched
         if now >= self.sched.reconcile:
             self._emit(sync.reconcile())
             self.sched.reconcile = now + jittered(RECONCILE_INTERVAL)
@@ -649,6 +664,13 @@ class SyncManager:
             w = self._workers.get(server_id)
             if w is not None:
                 w.send("sync_versions")
+
+    def sync_news_now(self, server_id: int) -> None:
+        """ニュースの監視だけを、すぐ同期する(「ニュースを監視する」を変えたとき)。"""
+        with self._lock:
+            w = self._workers.get(server_id)
+            if w is not None:
+                w.send("sync_news")
 
     def set_active(self, active: bool) -> None:
         """ウィンドウが非アクティブの間はポーリング間隔を延ばす(設計書 §4.6)。"""

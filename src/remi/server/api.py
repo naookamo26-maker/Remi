@@ -84,9 +84,9 @@ PERMISSIONS_TTL = 600
 # 接続先のURLや認証ユーザーが変わったら捨てる。project_settings は利用者の好みなので残す。
 # 通知したコメントの記録(notified)も、別のサーバーの同じ番号のチケットの新着を通知しなくなるので捨てる。
 SERVER_CACHE_TABLES = ("issues", "journals", "attachments", "read_state", "drafts", "projects", "masters",
-                       "versions", "version_issues", "version_events", "notified")
+                       "versions", "version_issues", "version_events", "notified", "news")
 # サーバーごとに settings に持つ取得状況の記録(キーは「名前:サーバーID」)
-SERVER_SETTING_KEYS = ("versions_seen_projects", "last_metadata", "last_delete_check")
+SERVER_SETTING_KEYS = ("versions_seen_projects", "news_seen_projects", "last_metadata", "last_delete_check")
 # 初期化の前に同期スレッドを止めるときの待ち時間。取得の通信は止めればすぐ終わる。
 # 変更を送っている途中なら、その応答(読み取りのタイムアウトは30秒)を待つ
 SYNC_STOP_TIMEOUT = 40.0
@@ -234,9 +234,11 @@ class RemiApi:
             tabs.on_changed = lambda: self.ctx.bus.publish("tabsChanged", **tabs.snapshot())
         # 通知の判定に使う: 画面で開いているチケットと、ウィンドウがアクティブか
         self.open_issue: tuple[int, int] | None = None
+        self.open_news: tuple[int, int] | None = None  # 画面で開いているニュース
         self.active = True
-        # 通知を押して起動されたときに開くチケット(画面が起動時に takePendingOpen で受け取る)
-        self.pending_open: list[tuple[int, int]] = []
+        # 通知を押して起動されたときに開くチケット・ニュース(画面が起動時に takePendingOpen で受け取る)。
+        # ("open", サーバー, チケット) か ("open_news", サーバー, ニュース)
+        self.pending_open: list[tuple[str, int, int]] = []
         self._flights: dict[tuple, threading.Lock] = {}  # 同じものを同時に取りに行かないための鍵(_once)
         self._members: dict[tuple[int, int], tuple[float, list[dict[str, Any]]]] = {}
         # server_id → (取得した時刻, 管理者か, project_id → ロールID)
@@ -322,7 +324,7 @@ class RemiApi:
             "pollInterval": s.poll_interval, "notifyEnabled": s.notify_enabled, "textFormat": s.text_format,
             "proxyMode": s.proxy_mode, "proxyUrl": s.proxy_url, "myUserId": s.my_user_id, "myLogin": s.my_login,
             "myName": s.my_name, "lastError": s.last_error, "lastSyncedAt": s.last_synced_at,
-            "watchVersions": s.watch_versions,
+            "watchVersions": s.watch_versions, "watchNews": s.watch_news,
         }
 
     @rpc
@@ -410,6 +412,8 @@ class RemiApi:
         s.notify_enabled = bool(data.get("notifyEnabled", True))
         versions_changed = existing is not None and s.watch_versions != bool(data.get("watchVersions", False))
         s.watch_versions = bool(data.get("watchVersions", False))
+        news_changed = existing is not None and s.watch_news != bool(data.get("watchNews", False))
+        s.watch_news = bool(data.get("watchNews", False))
         s.enabled = bool(data.get("enabled", True))
         s.proxy_mode, s.proxy_url = proxy_mode, (data.get("proxyUrl") or None)
         if user_id is not None:
@@ -429,6 +433,9 @@ class RemiApi:
         if versions_changed and self.sync is not None:
             self.sync.sync_versions_now(s.server_id)  # マイルストーンの既定を変えたら、すぐ取得する(やめたときは、ツリーから消す)
             self.ctx.bus.publish("projectSettingsChanged", serverId=s.server_id)
+        if news_changed and self.sync is not None:
+            self.sync.sync_news_now(s.server_id)  # ニュースの監視の既定を変えたら、すぐ取得する(やめたときは消す)
+            self.ctx.bus.publish("projectSettingsChanged", serverId=s.server_id)
         return self._server_dict(s)
 
     def _clear_server_cache(self, server_id: int) -> None:
@@ -437,7 +444,7 @@ class RemiApi:
             for table in SERVER_CACHE_TABLES:
                 c.execute(f"DELETE FROM {table} WHERE server_id = ?", (server_id,))
             # このサーバーの取得状況の記録も捨てる(残すと、取り直したバージョンがすべて「作成」の変化になる)
-            c.execute("DELETE FROM settings WHERE key IN (?, ?, ?)",
+            c.execute(f"DELETE FROM settings WHERE key IN ({', '.join('?' for _ in SERVER_SETTING_KEYS)})",
                       tuple(f"{k}:{server_id}" for k in SERVER_SETTING_KEYS))
         shutil.rmtree(attachment_cache_dir(server_id), ignore_errors=True)
         with self._members_lock:
@@ -451,6 +458,8 @@ class RemiApi:
         if self.open_issue is not None and self.open_issue[0] == server_id:
             # 同期を動かし直したときに、前のユーザーで開いていたチケットを取りに行かない
             self.setOpenIssue(None, None)
+        if self.open_news is not None and self.open_news[0] == server_id:
+            self.open_news = None
         # 送信前の添付(LocalServer)と、開いている会話(画面)にも捨てさせる
         self.ctx.bus.publish("serverCacheCleared", serverId=server_id)
 
@@ -520,6 +529,8 @@ class RemiApi:
         self.ctx.projects.set_setting(serverId, projectId, key, value)
         if key == "watch_versions" and self.sync is not None:
             self.sync.sync_versions_now(serverId)  # バージョンをすぐ取得する(やめたときは、ツリーから消す)
+        if key == "watch_news" and self.sync is not None:
+            self.sync.sync_news_now(serverId)  # ニュースをすぐ取得する(やめたときは、ツリーから消す)
         self.ctx.bus.publish("projectSettingsChanged", serverId=serverId)
         return self.getProjectSettings(serverId, projectId)
 
@@ -804,12 +815,13 @@ class RemiApi:
 
     @rpc
     def takePendingOpen(self) -> dict[str, int] | None:  # noqa: N802
-        """通知を押して起動されたときに開くチケット。画面が起動時に1回だけ受け取る。"""
+        """通知を押して起動されたときに開くチケット({serverId, issueId})かニュース({serverId, newsId})。
+        画面が起動時に1回だけ受け取る。"""
         if not self.pending_open:
             return None
-        server_id, issue_id = self.pending_open[-1]
+        kind, server_id, target_id = self.pending_open[-1]
         self.pending_open.clear()
-        return {"serverId": server_id, "issueId": issue_id}
+        return {"serverId": server_id, "issueId" if kind == "open" else "newsId": target_id}
 
     @rpc
     def setOpenIssue(self, serverId: int | None, issueId: int | None) -> None:  # noqa: N802,N803
@@ -832,6 +844,7 @@ class RemiApi:
 
     @rpc
     def markAllRead(self, serverId: int | None = None, projectId: int | None = None) -> None:  # noqa: N802,N803
+        """すべて既読にする。チケットのコメントと、同じ範囲のニュース。"""
         sids = [serverId] if serverId else [s.server_id for s in self.ctx.servers.list(enabled_only=True)]
         for sid in sids:
             ids = None
@@ -839,6 +852,63 @@ class RemiApi:
                 ids = {projectId} | self.ctx.projects.descendants(sid, projectId)
             self.ctx.issues.mark_all_read(sid, ids)
             self.ctx.bus.publish("dataChanged", serverId=sid, issueIds=[], source="read")
+            read = self.ctx.news.mark_read(sid, project_ids=ids)
+            if read:
+                self.ctx.bus.publish("newsChanged", serverId=sid, newsIds=read, source="read")
+
+    # --- ニュース(設計書 §5.6) ----------------------------------------------------------
+    def _crumbs(self, server_id: int, project_id: int) -> list[str]:
+        """プロジェクトの階層の名前(上から)。"""
+        return [p.name for p in (self.ctx.projects.get(server_id, pid) for pid in
+                reversed([project_id, *self.ctx.projects.ancestors(server_id, project_id)])) if p]
+
+    @rpc
+    def listNews(self, serverId: int, projectId: int, search: str = "") -> dict[str, Any]:  # noqa: N802,N803
+        """プロジェクトのニュース(新しいものから)。検索語は、題名・概要に含むもの(大文字・小文字を区別しない)。"""
+        q = (search or "").strip().casefold()
+        items = [{
+            "serverId": serverId, "newsId": n.news_id, "projectId": n.project_id, "title": n.title,
+            "summary": n.summary or "", "authorName": n.author_name or "", "createdOn": n.created_on,
+            "unread": not n.read,
+        } for n in self.ctx.news.list(serverId, {projectId})
+            if not q or q in n.title.casefold() or q in (n.summary or "").casefold()]
+        return {"news": items, "total": len(items)}
+
+    @rpc
+    def getNews(self, serverId: int, newsId: int, markRead: bool = True) -> dict[str, Any]:  # noqa: N802,N803
+        """ニュースの本文。markRead なら既読にする(ツリーの印・通知を消す)。"""
+        server = self.ctx.servers.get(serverId)
+        n = self.ctx.news.get(serverId, newsId)
+        if server is None or n is None:
+            raise RpcError("not_found")
+        p = self.ctx.projects.get(serverId, n.project_id)
+        rctx = RenderContext(
+            server_id=serverId, server_url=server.url, text_format=server.text_format,
+            my_login=server.my_login, project_identifier=p.identifier if p else None,
+            allow_external_images=bool(self.ctx.settings.get("allow_external_images")),
+            user_names=self.ctx.masters.names(serverId, "user"))
+        if markRead and not n.read:
+            self.ctx.news.mark_read(serverId, [newsId])
+            self.ctx.bus.publish("newsChanged", serverId=serverId, newsIds=[newsId], source="read")
+        return {
+            "serverId": serverId, "newsId": newsId, "projectId": n.project_id, "title": n.title,
+            "summary": n.summary or "", "authorName": n.author_name or "", "createdOn": n.created_on,
+            "descriptionHtml": render(n.description, rctx) if n.description else "",
+            "breadcrumb": self._crumbs(serverId, n.project_id), "url": f"{server.url}/news/{newsId}",
+            "unread": not n.read,
+        }
+
+    @rpc
+    def markNewsRead(self, serverId: int, projectId: int) -> None:  # noqa: N802,N803
+        """プロジェクトのニュースを、すべて既読にする(ツリーの「ニュース」の右クリック。チケットは変えない)。"""
+        read = self.ctx.news.mark_read(serverId, project_ids={projectId})
+        if read:
+            self.ctx.bus.publish("newsChanged", serverId=serverId, newsIds=read, source="read")
+
+    @rpc
+    def setOpenNews(self, serverId: int | None, newsId: int | None) -> None:  # noqa: N802,N803
+        """画面で開いているニュース(表示中のニュースは通知しない)。"""
+        self.open_news = (serverId, newsId) if serverId and newsId else None
 
     # --- 投稿・下書き ------------------------------------------------------------------
     @rpc

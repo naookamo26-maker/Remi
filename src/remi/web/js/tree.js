@@ -153,8 +153,13 @@ export class Tree {
           dotCollapsed: changed ? { kind: "changed", label: t("tree.versionChanged") } : null,
           children: versionNodes(p, depth + 1) })];
       };
-      // 中(子プロジェクト・バージョン)に、未読のコメントやバージョンの変化があるか
-      const changedBelow = (p) => p.unread > 0 || p.versions.some((v) => v.changed) || p.children.some(changedBelow);
+      // ニュース(監視していて、1件以上あるとき)。ロードマップ・子プロジェクトより上に置く。旗と同じく、▼ の場所にアイコン
+      const newsNode = (p, depth) => (p.news ? [node(t("tree.news"), { kind: "news", serverId: s.serverId, projectId: p.projectId }, {
+        depth, noTools: true, twistyIcon: "news", cls: "news", count: String(p.news.count),
+        dot: p.news.unread ? { kind: "changed", label: t("tree.newsUnread", { count: p.news.unread }) } : null,
+      })] : []);
+      // 中(子プロジェクト・バージョン・ニュース)に、未読のコメント・ニュースやバージョンの変化があるか
+      const changedBelow = (p) => p.unread > 0 || p.newsUnread > 0 || p.versions.some((v) => v.changed) || p.children.some(changedBelow);
       const project = (p, depth) => {
         // 開いているときは自分の未読だけ(子の分は、子の行に出る)。畳んでいるときは中の変化も含める
         const own = p.unread - p.children.reduce((sum, c) => sum + c.unread, 0);
@@ -164,11 +169,11 @@ export class Tree {
           cls: [!p.accessible ? "inaccessible" : "", !p.active ? "inactive" : "", p.shownOnlyByShowAll ? "dim" : ""].join(" "),
           title: !p.accessible ? t("tree.noAccess") : null,
           dotExpanded: own > 0 ? { kind: "changed", label: t("tree.unreadCount", { count: own }) } : null,
-          dotCollapsed: changedBelow(p) ? { kind: "changed", label: p.unread > 0 && !p.versions.some((v) => v.changed)
+          dotCollapsed: changedBelow(p) ? { kind: "changed", label: p.unread > 0 && !p.versions.some((v) => v.changed) && !p.newsUnread
             ? t("tree.unreadCount", { count: p.unread }) : t("tree.changedInside") } : null,
           filter: this.relationsButton(s, p, depth),
           gear: this.settingsButton(s, p),
-          children: [...roadmap(p, depth + 1), ...p.children.map((c) => project(c, depth + 1))],
+          children: [...newsNode(p, depth + 1), ...roadmap(p, depth + 1), ...p.children.map((c) => project(c, depth + 1))],
         });
       };
       // 表示するチケットがない(プロジェクトが1つもない・すべてのフィルタを外した)サーバーには、「すべて」「未読のみ」も出さない
@@ -395,6 +400,7 @@ export class Tree {
       { sep: true },
       seg("notify", t("menu.notifications")),
       seg("watch_versions", t("menu.showVersions"), t("menu.appliesToSubprojects")),
+      seg("watch_news", t("menu.watchNews"), t("menu.appliesToSubprojects")),
     ], { focusLabel });
   }
 
@@ -478,6 +484,15 @@ export class Tree {
   }
 
   async menu(e, sel) {
+    if (sel.kind === "news") {
+      // ニュース: Redmine のプロジェクトのニュースのページを開く
+      const ps = await call("getProjectSettings", { serverId: sel.serverId, projectId: sel.projectId });
+      contextMenu(e.clientX, e.clientY, [
+        { label: t("menu.markAllRead"), onClick: () => call("markNewsRead", { serverId: sel.serverId, projectId: sel.projectId }) },
+        ...(ps.url ? this.app.openMenuItems(() => `${ps.url}/news`) : []),
+      ]);
+      return;
+    }
     if (sel.kind === "version") {
       const server = this.data.servers.find((x) => x.serverId === sel.serverId);
       const url = `${server?.url}/versions/${sel.versionId}`;

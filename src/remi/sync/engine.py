@@ -18,6 +18,7 @@ from remi.api.errors import ErrorCode, RedmineError
 from remi.store.db import Database
 from remi.store.issues import REL_ASSIGNED, REL_AUTHORED, REL_GROUP, REL_WATCHING, IssueStore
 from remi.store.masters import MasterStore
+from remi.store.news import NewsStore
 from remi.store.projects import ProjectStore
 from remi.store.servers import Server, ServerStore
 from remi.store.settings import Settings
@@ -34,6 +35,10 @@ VERSION_FULL_REFRESH = timedelta(hours=6)
 # updated_on は秒単位なので、取得と同じ秒に入った変更(追加と除外が同時で件数も同じ)は署名に表れないことがある。
 # 最新の更新が、前回の全件の取得からこの時間内(サーバーとPCの時計のずれを含む)なら、署名を信用せず取り直す
 VERSION_SIGNATURE_SETTLE = timedelta(minutes=5)
+# ニュースは、同期のたびに新しいものからこの件数だけを取る(Redmine の1ページの上限)。
+# プロジェクトの監視を始めたときは、そのプロジェクトのニュースを NEWS_SEED_LIMIT 件取って基準にする
+NEWS_LIMIT = 100
+NEWS_SEED_LIMIT = 25
 
 
 def parse_ts(value: str | None) -> datetime | None:
@@ -82,6 +87,16 @@ class SyncResult:
                     or self.deleted_issue_ids)
 
 
+@dataclass
+class NewsResult:
+    """ニュースの同期の結果。changed_ids は増えた・変わった・消えたニュース、new_news は通知の候補(新しく届いた、
+    自分以外の投稿)。"""
+
+    changed_ids: set[int] = field(default_factory=set)
+    new_news: list[dict[str, Any]] = field(default_factory=list)
+    fetched: bool = False  # Redmine に問い合わせたか(監視しているプロジェクトがなければ、問い合わせない)
+
+
 class ServerSync:
     def __init__(self, db: Database, server_id: int, client: RedmineClient) -> None:
         self.db = db
@@ -93,6 +108,7 @@ class ServerSync:
         self.projects = ProjectStore(db)
         self.masters = MasterStore(db)
         self.versions = VersionStore(db)
+        self.news = NewsStore(db)
         # journal を取得したときの updated_on。updated_on は秒単位なので、取得と同じ秒に入った更新は
         # updated_on が変わらず見逃してしまう。開いているチケットは、取得後に一度だけ確認し直す。
         self._unconfirmed: dict[int, str | None] = {}
@@ -582,3 +598,67 @@ class ServerSync:
             return False
         self.versions.set_members(sid, vid, after)
         return True
+
+    # --- ニュースの監視(設計書 §5.6) ------------------------------------------------
+    def _news_seen_key(self) -> str:
+        return f"news_seen_projects:{self.server_id}"
+
+    def sync_news(self) -> NewsResult:
+        """「ニュースを監視する」プロジェクトのニュースを取り直す。
+
+        ふだんは /news.json を1回だけ呼び、新しいものから NEWS_LIMIT 件のうち、監視しているプロジェクトのものを残す。
+        監視を始めたプロジェクトは、先にそのプロジェクトのニュースを取り、その状態を基準にする(既読で入れ、通知しない)。
+        自分が投稿したニュースも既読で入れ、通知しない。監視をやめたプロジェクトのニュースは消す。
+        """
+        sid = self.server_id
+        settings = Settings(self.db)
+        result = NewsResult()
+        watched = {pid for pid in self.projects.projects_with_setting(sid, "watch_news")
+                   if (p := self.projects.get(sid, pid)) is not None and p.accessible}
+        seen = set(settings.get(self._news_seen_key()) or []) & watched
+        result.changed_ids |= self.news.delete_projects(sid, watched)
+        if not watched:
+            settings.set(self._news_seen_key(), [])
+            return result
+        me = self.server.my_user_id
+        result.fetched = True
+
+        def store(data: dict[str, Any], baseline: bool) -> None:
+            pid = int((data.get("project") or {}).get("id", -1))
+            if pid not in watched:
+                return
+            mine = me is not None and (data.get("author") or {}).get("id") == me
+            if self.news.upsert(sid, data, read=baseline or mine):
+                result.changed_ids.add(int(data["id"]))
+                if not baseline and not mine:
+                    result.new_news.append({
+                        "news_id": int(data["id"]), "project_id": pid, "title": data.get("title") or "",
+                        "summary": data.get("summary") or "", "author_name": (data.get("author") or {}).get("name") or "",
+                    })
+
+        # 1. 監視を始めたプロジェクト: そのプロジェクトのニュースを基準にする
+        started: set[int] = set()
+        for pid in sorted(watched - seen):
+            try:
+                items = self.client.news(pid, limit=NEWS_SEED_LIMIT)
+            except RedmineError as e:
+                if e.code in (ErrorCode.NOT_FOUND, ErrorCode.FORBIDDEN):
+                    continue  # プロジェクトが消えた・ニュースのモジュールが無効
+                raise
+            for data in items:
+                store(data, baseline=True)
+            started.add(pid)
+        # 2. 全体の新しいニュース。基準をまだ取れていないプロジェクトのものは、基準として入れる
+        items = self.client.news(limit=NEWS_LIMIT)
+        for data in reversed(items):  # 古いものから(通知を届いた順に並べる)
+            pid = int((data.get("project") or {}).get("id", -1))
+            store(data, baseline=pid not in (seen | started))
+        # 3. 消されたニュース: 取得した範囲(全件が返ったときはすべて)にあるはずなのに、なかったもの
+        found = {int(d["id"]) for d in items}
+        oldest = min(found) if found and len(items) >= NEWS_LIMIT else 0
+        gone = {n.news_id for n in self.news.list(sid, watched) if n.news_id >= oldest and n.news_id not in found}
+        if gone:
+            self.news.delete(sid, gone)
+            result.changed_ids |= gone
+        settings.set(self._news_seen_key(), sorted(seen | started))
+        return result

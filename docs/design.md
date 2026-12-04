@@ -1,6 +1,6 @@
 # Remi(レミ) 設計書
 
-改訂: 2026-11-21(実装に合わせて随時更新する。変更の経緯は CHANGELOG.md)
+改訂: 2026-12-04(実装に合わせて随時更新する。変更の経緯は CHANGELOG.md)
 
 ## 1. 目的と要件
 
@@ -15,7 +15,7 @@ Redmineのチケットを、チャットアプリのように監視・コメン�
 | 対象OS | Windowsのみ |
 | Redmine | 新しめのバージョン(5.x / 6.x 想定) |
 | サーバー | 複数。ユーザーが登録・編集できる |
-| 監視対象 | 担当・ウォッチ中のチケット。作成したチケットはプロジェクト単位で任意に追加(既定オフ) |
+| 監視対象 | 担当・ウォッチ中のチケット。作成したチケットはプロジェクト単位で任意に追加(既定オフ)。プロジェクトのロードマップ・ニュースも、プロジェクト単位で任意に監視できる(既定オフ) |
 | 規模 | 1サーバーあたり監視対象が数百件になる場合を想定 |
 | 今回の主機能 | チケットのコメント閲覧・投稿(Markdown / Textileのレンダリング、画像の表示を含む) |
 | 将来の機能 | ステータス変更など。画面に拡張余地を残す |
@@ -138,7 +138,7 @@ WebView2 ──HTTP──▶ ローカルAPIサーバー(127.0.0.1:ランダム�
 
 ### 3.1 マルチサーバー
 
-- 設定項目: 名前、URL、APIキー、有効/無効、ポーリング間隔、通知ON/OFF、マイルストーンを表示する(プロジェクトの設定が「継承」のときの既定。§3.3)、プロキシ、**テキスト書式(Markdown / Textile / なし。§5.3)**
+- 設定項目: 名前、URL、APIキー、有効/無効、ポーリング間隔、通知ON/OFF、マイルストーンを表示する・ニュースを監視する(どちらも、プロジェクトの設定が「継承」のときの既定。§3.3)、プロキシ、**テキスト書式(Markdown / Textile / なし。§5.3)**
 - 登録時に `GET /users/current.json` を呼び、URL・キー・自分のユーザーIDを検証する。所属グループも `include=memberships,groups` で取得しておく
 - 接続テストでは、次の失敗を区別して表示する: 証明書エラー、401(キーが誤っている)、403/404・JSONでない応答(URLの誤り、またはREST APIが無効の可能性)、タイムアウト・プロキシの問題
 - **URLの探索**: プロジェクトなどの画面のURLを入れてしまっても、接続テストが Redmine のトップのアドレスを探す。入力されたURLから、
@@ -158,7 +158,7 @@ WebView2 ──HTTP──▶ ローカルAPIサーバー(127.0.0.1:ランダム�
 - ウィンドウの最小サイズは 900×680(会話欄を十分に見せるため)
 - 登録済みのサーバーのAPIキーを替えるときも接続テストを必須にし、キーの持ち主(ユーザーID)を確かめる。
   URLまたは認証ユーザーが変わったら、そのサーバーのキャッシュ(チケット・journal・添付と画像キャッシュ・既読・下書き・
-  プロジェクト・マスター・バージョン・通知の記録)を捨てて初回同期からやり直す。前のユーザーのプライベートノートなどを、別のユーザーに見せないため。
+  プロジェクト・マスター・バージョン・ニュース・通知の記録)を捨てて初回同期からやり直す。前のユーザーのプライベートノートなどを、別のユーザーに見せないため。
   同じユーザーのキーに替えただけなら残す。プロジェクト単位の設定(通知など)は利用者の好みなので残す
 - **並び順**: サーバーの並び(`servers.sort_order`)は、ツリーと設定のサーバー一覧で共通。新しく登録したサーバーは最後に置く。
   並べ替えは、ツリーのサーバーの行、または設定のサーバー一覧の左のつまみ(⠿)をドラッグ&ドロップする(RPC `reorderServers`。
@@ -193,9 +193,13 @@ WebView2 ──HTTP──▶ ローカルAPIサーバー(127.0.0.1:ランダム�
 | --- | --- | --- |
 | `notify` | 継承(サーバー設定に従う) | 通知のON/OFF |
 | `watch_versions`(画面の名前は「マイルストーンを表示する」) | サーバーの既定に従う(初期値はオフ) | 未完了のバージョン(ロードマップ)をツリーに表示して監視するか(§5.5) |
+| `watch_news`(画面の名前は「ニュースを監視する」) | サーバーの既定に従う(初期値はオフ) | プロジェクトのニュースをツリーに表示して監視し、新しいものを通知するか(§5.6) |
 
 実際に使う値は、子から祖先へ順にたどって最初に見つかった「オン/オフ」とする。どこにも設定がなければ、サーバーの既定に従う
-(`notify` はサーバーの通知の設定、`watch_versions` はサーバーの⚙ダイアログの「マイルストーンを表示する」。`servers.watch_versions`)。
+(`notify` はサーバーの通知の設定、`watch_versions` はサーバーの⚙ダイアログの「マイルストーンを表示する」(`servers.watch_versions`)、
+`watch_news` は同じく「ニュースを監視する」(`servers.watch_news`))。
+**「継承」を選べる設定を足すときは、必ずサーバーの既定(`servers` の同じ名前の列と、⚙ダイアログの項目)も同時に足す**
+(「継承」がどこにも行き着かない状態にしない。`store/projects.py` の `SERVER_DEFAULT_KEYS`。テスト `test_every_inheritable_setting_has_a_server_default` で確かめる)。
 ツリーのプロジェクトの行の右端の歯車ボタンから変更する
 (右クリックメニューには設定を出さず、「すべて既読にする」「ブラウザで開く」などの操作だけにする。サーバーも同じ)。
 プロジェクトの行の右端には「設定(歯車) | 表示するチケット(フィルタ)」のボタンを置く(サーバーの行にも置く。歯車はサーバーの設定を開く)。
@@ -210,9 +214,9 @@ WebView2 ──HTTP──▶ ローカルAPIサーバー(127.0.0.1:ランダム�
 
 | テーブル | 主なカラム |
 | --- | --- |
-| servers | server\_id, name, url, enabled, poll\_interval, notify\_enabled, text\_format, proxy\_mode, proxy\_url, my\_user\_id, my\_login, my\_name, my\_group\_ids, last\_sync\_cursor, initial\_sync\_done, last\_synced\_at, last\_error, sort\_order, show\_all\_projects, visible\_relations(表示するチケットの既定), watch\_versions |
+| servers | server\_id, name, url, enabled, poll\_interval, notify\_enabled, text\_format, proxy\_mode, proxy\_url, my\_user\_id, my\_login, my\_name, my\_group\_ids, last\_sync\_cursor, initial\_sync\_done, last\_synced\_at, last\_error, sort\_order, show\_all\_projects, visible\_relations(表示するチケットの既定), watch\_versions, watch\_news |
 | projects | server\_id, project\_id, parent\_id, name, identifier, status, accessible(権限がなく名前だけ分かるものは 0) |
-| project\_settings | server\_id, project\_id, notify(NULL=継承/0/1), watch\_versions(NULL=継承/0/1), visible\_relations(NULL=継承。関係のリスト)。`watch_authored` は古いデータとの互換のために残し、使わない |
+| project\_settings | server\_id, project\_id, notify(NULL=継承/0/1), watch\_versions(NULL=継承/0/1), watch\_news(NULL=継承/0/1), visible\_relations(NULL=継承。関係のリスト)。`watch_authored` は古いデータとの互換のために残し、使わない |
 | issues | server\_id, issue\_id, project\_id, tracker\_id, subject, description, status\_id, priority\_id, assigned\_to\_id/name, author\_id/name, created\_on, updated\_on, closed\_on, relation\_flags(担当/ウォッチ/作成/グループ担当のビット), monitored, journals\_synced\_on, last\_opened\_at, unmonitored\_at(監視対象外になった時刻。キャッシュ削除の猶予に使う), due\_date(期日。並べ替え・絞り込みに使う) |
 | journals | server\_id, issue\_id, journal\_id, user\_id, user\_name, notes, private\_notes, created\_on, updated\_on, details\_json |
 | attachments | server\_id, attachment\_id, issue\_id, filename, content\_type, filesize, content\_url, description, author\_name, created\_on, local\_path, cached\_at |
@@ -222,6 +226,7 @@ WebView2 ──HTTP──▶ ローカルAPIサーバー(127.0.0.1:ランダム�
 | versions | server\_id, version\_id, project\_id, name, status, due\_date, description, issues\_synced, read\_event\_id, issues\_signature, issues\_full\_at(§5.5) |
 | version\_issues | server\_id, version\_id, issue\_id, closed |
 | version\_events | event\_id, server\_id, version\_id, kind, issue\_id, subject, old\_value, new\_value, created\_at |
+| news | server\_id, news\_id, project\_id, title, summary, description, author\_id, author\_name, created\_on, read(既読。§5.6) |
 | masters | server\_id, kind(status/tracker/priority/user/custom\_field/version/category), id, name, extra\_json(ステータスの is\_closed、ステータス・トラッカー・優先度の position(Redmine での順序)など) |
 | settings | グローバル設定(通知、自動起動、表示など) |
 
@@ -635,6 +640,37 @@ MarkdownとTextileの標準にはない、Redmineの記法を前処理で扱う�
   Redmineのログインは「ブラウザを閉じるまで」のCookieなので、終了後もログインしたままにするには、
   Redmineのログイン画面の「ログインを維持」を使う
 
+### 5.6 ニュースの監視
+
+自分と関係するチケット・ロードマップとは別に、プロジェクトのニュース(Redmine の「ニュース」)を追えるようにする。
+ニュースを監視するのは、情報を自分から取りに行きたいときなので、新しいニュースは通知する。
+
+- プロジェクトの設定「ニュースを監視する」(継承あり。§3.3。サーバーの⚙ダイアログに既定があり、初期値はオフ)をオンにすると、
+  そのプロジェクトと子プロジェクトのニュースを監視する
+- **ツリー**: 監視していて、ニュースが1件以上あるプロジェクトの下に「ニュース (件数)」の行を出す。ロードマップ・子プロジェクトより上に置き、
+  拡声器のアイコンを ▼ の場所(バージョンの旗と同じ)に置く。未読のニュースがあれば青い丸を付ける(畳んだ親の行にも)。
+  ニュースがあるプロジェクトは、チケットがなくてもツリーに出す。右クリックで「すべて既読にする」(そのプロジェクトのニュースだけ)と、
+  Redmine のプロジェクトのニュースのページを開く
+- **一覧**: 「ニュース」を選ぶと、真ん中にニュースを新しいものから並べる。1行目に投稿者と時刻(未読は「新着」のバッジ)、
+  2行目に題名(未読は太字)、3行目に概要(コンパクトでは出さない)。ヘッダは、場所(プロジェクトまでの階層)と「ニュース」・件数。
+  使えるボタンは検索(題名・概要)と表示密度だけで、関係・並べ替え・絞り込み・プリセットは出さない(条件のチップも検索だけ)。
+  ↑↓・Home/End で前後のニュースを開く
+- **本文**: ニュースを選ぶと、右に題名・投稿者・日時(ヘッダ。「Remiで開く」ボタン)と、概要(点線の吹き出し)・本文
+  (サーバーのテキスト書式で表示。本文中の `#123` はチケットを開く)を出す。開いたときに既読にする。
+  ニュースを選んでいないときは「ニュースを選ぶと本文が表示されます。」。コメントは表示しない(Redmine のページで見る)。
+  選択の戻る・進む(§3.2)では、開いているニュースも履歴に積む
+- **同期**: ポーリング間隔(最短5分)ごとに、`/news.json?limit=100` を1回だけ呼び、監視しているプロジェクトのものを残す
+  (監視しているプロジェクトがなければ呼ばない)。監視を始めたプロジェクトだけ、先に `/projects/:id/news.json?limit=25` を取り、
+  その状態を基準にする(既読で入れ、通知しない)。自分が投稿したニュースも既読で入れ、通知しない。
+  取得した範囲(100件に満たなければ全件)にあるはずなのに返らなかったニュースは、削除されたものとして消す。
+  監視をやめたプロジェクトのニュースは消す。設定を変えたときは、刻みを待たずにすぐ取得する(`sync_news`)
+- **通知**(§7.3): 新しいニュース(自分以外の投稿)は、チケットと同じ通知の設定(全体 → サーバー → プロジェクト)に従って通知する。
+  1件なら、題名を「📢 題名」、本文を「〇〇のニュース · 投稿者」と概要。1回の同期で複数届いたら「📢 新しいニュース N件」と1回にまとめ、
+  プロジェクト名と題名(新しいものから3件)を並べる。表示中(ウィンドウがアクティブで開いている)のニュース・すでに読んだニュースは通知しない。
+  通知はニュースごとに1つ(タグ `<サーバー>-n<ニュース>`)。押すと `remi://open?server=<ID>&news=<ID>` を開き、そのニュースのプロジェクトの
+  「ニュース」を選んで本文を開く(多重起動の依頼は `("open_news", サーバー, ニュース)`)。アプリで読んだら、通知センターから消す
+- 未読のニュースは、トレイの未読数にも含める。「すべて既読にする」(サーバー・プロジェクト)は、同じ範囲のニュースも既読にする
+
 ## 6. コメント・編集・添付
 
 ブラウザを開く場面を減らすため、よく使う操作はRemiの中でできるようにする。
@@ -771,7 +807,8 @@ MarkdownとTextileの標準にはない、Redmineの記法を前処理で扱う�
   接続先・認証ユーザーを変えたときは、ほかのキャッシュと一緒に捨てる(別のサーバーの同じ番号のチケットの新着を、通知しなくならないように)
 - クローズ済み・関係が外れた(監視対象外の)チケットのコメントは、先読みも通知もしない(開いたときに取得する)。
   そのとき届いたコメントは、通知の対象として扱ったことにする(再オープンで監視対象に戻ったときに、古いコメントをまとめて通知しない)
-- トレイアイコンには、未読があることを示すバッジ付きのアイコンを表示する
+- 監視しているプロジェクトの新しいニュースも通知する(§5.6。プロジェクトの通知の設定に従う)
+- トレイアイコンには、未読があることを示すバッジ付きのアイコンを表示する(監視しているニュースの未読を含む)
 
 ## 8. トレイ常駐・自動起動
 

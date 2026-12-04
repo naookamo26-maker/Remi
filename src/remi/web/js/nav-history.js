@@ -3,11 +3,12 @@ import { selectionKey } from "./tree.js";
 
 const MAX_ENTRIES = 50;
 
-/** @typedef {{selection: object, current: {serverId: number, issueId: number}|null}} NavEntry */
+/** @typedef {{selection: object, current: {serverId: number, issueId: number}|null, news?: {serverId: number, newsId: number}|null}} NavEntry */
 
-/** 同じ状態か(選択と、開いているチケットが同じ) */
+/** 同じ状態か(選択と、開いているチケット・ニュースが同じ) */
 export function entryKey(e) {
-  return `${selectionKey(e.selection)}|${e.current ? `${e.current.serverId}:${e.current.issueId}` : ""}`;
+  return `${selectionKey(e.selection)}|${e.current ? `${e.current.serverId}:${e.current.issueId}` : ""}`
+    + `|${e.news ? `${e.news.serverId}:${e.news.newsId}` : ""}`;
 }
 
 export class NavHistory {

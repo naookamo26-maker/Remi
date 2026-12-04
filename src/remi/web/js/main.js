@@ -22,6 +22,10 @@ class App {
     this.latestSave = {};
     this.selection = { kind: boot.hasServers ? "all" : "none" };
     this.current = null; // {serverId, issueId}
+    /** 開いているニュース {serverId, newsId}(ツリーで「ニュース」を選んでいるときだけ。設計書 §5.6) */
+    this.currentNews = null;
+    /** バックエンドに知らせた、開いているニュース(変わったときだけ setOpenNews を送る) */
+    this.openNewsKey = "";
     this.pendingRead = false;
     /** 選択状態の「戻る・進む」の履歴(設計書 §3.2)。戻る・進むで状態を再現している間は、積まない */
     /** バージョンの変化の記録の、種類での絞り込み(開いている間だけ覚える。version-view.js) */
@@ -75,10 +79,11 @@ class App {
     if (this.tree.data.servers.length === 1) this.selection = { kind: "server", serverId: this.tree.data.servers[0].serverId };
     this.tree.render();
     await this.list.refresh();
-    // 通知を押して起動されたときは、そのチケットを開く
+    // 通知を押して起動されたときは、そのチケット・ニュースを開く
     const target = await call("takePendingOpen").catch(() => null);
     this.recordNav();
-    if (target) this.openIssue(target.serverId, target.issueId, { reveal: true });
+    if (target?.newsId) this.openNews(target.serverId, target.newsId, { reveal: true });
+    else if (target) this.openIssue(target.serverId, target.issueId, { reveal: true });
   }
 
   // --- 更新のお知らせ(設計書 §2.5) -------------------------------------------------------
@@ -207,9 +212,16 @@ class App {
     if (selectionKey(sel) === selectionKey(this.selection)) {
       // 選択中の項目をもう一度押したら、開いていた会話を閉じて、その項目の表示(バージョンの変化など)に戻る
       if (this.current) this.closeIssue({ keepDraft: true });
+      else if (this.currentNews) {
+        this.currentNews = null;
+        this.showSelectionView();
+        this.list.markSelected();
+        this.recordNav();
+      }
       return;
     }
     this.selection = sel;
+    this.currentNews = null;
     // 終了したバージョン・まだ取得していないバージョンは、開いたときにチケットを取得する(届いたら versionsChanged)
     if (sel.kind === "version") {
       this.tree.failedVersions.delete(sel.versionId); // 選び直したら、取得をもう一度試す
@@ -225,7 +237,8 @@ class App {
 
   // --- 選択状態の戻る・進む ---------------------------------------------------------------
   navState() {
-    return { selection: { ...this.selection }, current: this.current ? { ...this.current } : null };
+    return { selection: { ...this.selection }, current: this.current ? { ...this.current } : null,
+      news: this.currentNews ? { ...this.currentNews } : null };
   }
 
   /** 今の状態(ツリーの選択と開いているチケット)を履歴に積む */
@@ -263,7 +276,7 @@ class App {
   }
 
   // その履歴の選択(プロジェクトなど)と、開いていたチケットが、いまも使えるか
-  async navAvailable({ selection: sel, current }) {
+  async navAvailable({ selection: sel, current, news }) {
     const data = this.tree.data;
     if (!data) return false;
     const server = data.servers.find((s) => s.serverId === sel.serverId);
@@ -271,6 +284,14 @@ class App {
     if (sel.serverId && !server) return false;
     if ((sel.kind === "project" || sel.kind === "roadmap") && !this.tree.findProject(sel.serverId, sel.projectId)) return false;
     if (sel.kind === "version" && !this.tree.findVersion(sel.serverId, sel.versionId)) return false;
+    if (sel.kind === "news" && !this.tree.findProject(sel.serverId, sel.projectId)?.news) return false;
+    if (news && !current) {
+      try {
+        await call("getNews", { serverId: news.serverId, newsId: news.newsId, markRead: false });
+      } catch {
+        return false;
+      }
+    }
     if (!current) return true;
     try {
       await call("getConversation", { serverId: current.serverId, issueId: current.issueId, limit: 1, markRead: false });
@@ -280,10 +301,11 @@ class App {
     }
   }
 
-  async restoreNav({ selection: sel, current }) {
+  async restoreNav({ selection: sel, current, news }) {
     this.navRestoring = true;
     try {
       this.selection = { ...sel };
+      this.currentNews = news && !current ? { ...news } : null;
       if (sel.kind === "version") {
         this.tree.failedVersions.delete(sel.versionId);
         call("fetchVersion", { serverId: sel.serverId, versionId: sel.versionId }).catch(() => {});
@@ -304,6 +326,18 @@ class App {
   // 選んでいたバージョンがツリーから消えた(ウォッチをやめた・削除された)ら、そのサーバーを選び直す
   checkSelection() {
     const sel = this.selection;
+    if (sel.kind === "news" && this.tree.data) {
+      // ニュースの監視をやめた(ニュースがなくなった)ら、そのプロジェクト(なければサーバー)を選び直す
+      if (this.tree.findProject(sel.serverId, sel.projectId)?.news) return;
+      const server = this.tree.data.servers.find((s) => s.serverId === sel.serverId);
+      this.selection = this.tree.findProject(sel.serverId, sel.projectId)
+        ? { kind: "project", serverId: sel.serverId, projectId: sel.projectId }
+        : server ? { kind: "server", serverId: server.serverId } : { kind: "all" };
+      this.currentNews = null;
+      if (!this.current) this.showSelectionView();
+      this.list.refresh().catch(() => {});
+      return;
+    }
     if (sel.kind !== "version" || !this.tree.data) return;
     const server = this.tree.data.servers.find((s) => s.serverId === sel.serverId);
     const has = (nodes) => nodes.some((n) => n.versions.some((v) => v.versionId === sel.versionId) || has(n.children));
@@ -343,6 +377,8 @@ class App {
       return null;
     };
     const names = server ? find(server.projects, []) || [] : [];
+    // ニュース: 名前は「ニュース」、場所はプロジェクトまでの階層
+    if (sel.kind === "news") return { title: t("tree.news"), crumb: names.join(" › ") || server?.name || "" };
     path.push(...names);
     return { title: names.at(-1) || "", crumb: names.slice(0, -1).join(" › ") || server?.name || "" };
   }
@@ -353,6 +389,12 @@ class App {
    */
   async openIssue(serverId, issueId, { note = null, reveal = false } = {}) {
     this.current = { serverId, issueId };
+    if (this.currentNews) {
+      // ニュースの本文中の #123 などから開いた: ニュースは閉じる(ツリーの選択はニュースのまま)
+      this.currentNews = null;
+      this.openNewsKey = "";
+      call("setOpenNews", { serverId: null, newsId: null }).catch(() => {});
+    }
     this.list.markSelected();
     call("setOpenIssue", { serverId, issueId }).catch(() => {});
     try {
@@ -371,6 +413,9 @@ class App {
     const cur = this.current;
     const data = this.conv.data;
     if (!cur || cur.serverId !== serverId || cur.issueId !== issueId) return; // 読み込み中に別の表示へ移った
+    // 読み直している最中の一覧は、結果を待ってから判定する(前の選択の一覧で「ない」と判断しない)
+    await this.list.lastRefresh;
+    if (this.current !== cur) return;
     const inList = () => this.list.raw.some((i) => i.serverId === serverId && i.issueId === issueId);
     if (!inList() && data?.serverId === serverId && data.issueId === issueId && data.projectId) {
       this.selection = { kind: "project", serverId, projectId: data.projectId };
@@ -398,10 +443,53 @@ class App {
     this.recordNav();
   }
 
-  // チケットを開いていないときの右ペイン: バージョンを選んでいれば、その変化の記録。ほかは案内だけ
+  /**
+   * ニュースを開く(設計書 §5.6)。開いていたチケットは閉じる(入力中の文章は下書きとして残る)。
+   * @param {{reveal?: boolean}} [opts] reveal: 通知から開くとき、ツリー・一覧の選択も、そのニュースのプロジェクトに合わせる
+   */
+  async openNews(serverId, newsId, { reveal = false } = {}) {
+    if (this.current) {
+      this.conv.composer?.saveDraft.flushPending();
+      this.current = null;
+      this.pendingRead = false;
+      call("setOpenIssue", { serverId: null, issueId: null }).catch(() => {});
+    }
+    if (reveal) {
+      const d = await call("getNews", { serverId, newsId, markRead: false }).catch(() => null);
+      if (!d) return;
+      const sel = { kind: "news", serverId, projectId: d.projectId };
+      if (selectionKey(sel) !== selectionKey(this.selection)) {
+        this.selection = sel;
+        this.tree.revealProject(serverId, d.projectId);
+        this.tree.render();
+        this.list.refresh().catch((e) => console.warn("list refresh failed", e));
+      }
+    }
+    this.currentNews = { serverId, newsId };
+    this.showSelectionView();
+    this.list.markSelected();
+    this.recordNav();
+  }
+
+  // チケットを開いていないときの右ペイン: バージョンを選んでいれば、その変化の記録。ニュースなら、開いているニュース。ほかは案内だけ
   showSelectionView() {
     const sel = this.selection;
-    if (sel.kind === "version") {
+    // 表示中のニュースは通知しない(バックエンドに知らせる)
+    const news = sel.kind === "news" ? this.currentNews : null;
+    const openNewsKey = news ? `${news.serverId}:${news.newsId}` : "";
+    if (openNewsKey !== this.openNewsKey) {
+      this.openNewsKey = openNewsKey;
+      call("setOpenNews", news ?? { serverId: null, newsId: null }).catch(() => {});
+    }
+    if (sel.kind === "news") {
+      if (!news) return this.conv.showEmpty(t("news.select"));
+      this.conv.showNews(news.serverId, news.newsId, { markRead: document.hasFocus() || document.visibilityState === "visible" })
+        .then((d) => {
+          // なくなっていた(削除された)ニュースは、閉じる
+          if (!d && this.currentNews === news && this.conv.news === null) this.currentNews = null;
+        })
+        .catch((e) => toast(t(`errors.${e.code || "connection_failed"}`)));
+    } else if (sel.kind === "version") {
       this.conv.showVersion(sel.serverId, sel.versionId, { markRead: document.hasFocus() })
         .catch((e) => toast(t(`errors.${e.code || "connection_failed"}`)));
     } else {
@@ -542,6 +630,10 @@ class App {
         break;
       case "serverCacheCleared":
         // 接続先や認証ユーザーが変わった: 前のユーザーのデータ(入力中の内容・添付を含む)を残さない
+        if (this.currentNews?.serverId === e.serverId) {
+          this.currentNews = null;
+          if (!this.current) this.showSelectionView();
+        }
         if (this.current?.serverId === e.serverId) this.closeIssue();
         break;
       case "versionFetchFailed": {
@@ -561,6 +653,18 @@ class App {
       case "openIssue":
         this.openIssue(e.serverId, e.issueId, { reveal: true });
         break;
+      case "openNews":
+        this.openNews(e.serverId, e.newsId, { reveal: true });
+        break;
+      case "newsChanged": {
+        this.refreshSoon();
+        // 表示中のニュースが変わった・消された(既読にしただけのときは描き直さない)
+        const n = this.currentNews;
+        if (n && !this.current && e.source !== "read" && n.serverId === e.serverId && (e.newsIds || []).includes(n.newsId)) {
+          this.showSelectionView();
+        }
+        break;
+      }
       case "watchFinished":
         if (e.error) {
           toast(t(`errors.${e.error}`));

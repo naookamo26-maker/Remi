@@ -21,6 +21,7 @@
  * @property {string|null} lastSyncedAt    ISO 8601
  * @property {number|null} retryAt         次に再試行する目安の時刻(ミリ秒)。エラーで待っているときだけ
  * @property {number} unread
+ * @property {number} newsUnread           監視しているニュースの未読数
  * @property {number} count
  * @property {boolean} syncing            「今すぐ同期」の最中か(同期ボタンの回転表示に使う)
  * @property {boolean} showAllProjects    チケットのないプロジェクトも表示するか(サーバーごと)
@@ -44,7 +45,45 @@
  * @property {Relation[]} relations        表示するチケット(親プロジェクト・サーバーの既定からの継承を解決済み)
  * @property {boolean} relationsOwn        表示するチケットを、このプロジェクト自身で設定しているか
  * @property {TreeVersion[]} versions      ウォッチしているバージョン(期日順)
+ * @property {TreeNews|null} news          監視しているニュース(1件以上あるときだけ。設計書 §5.6)
+ * @property {number} newsUnread           子プロジェクトを含む、未読のニュースの数
  * @property {TreeProject[]} children
+ */
+
+/**
+ * ツリーに出すニュースの行。
+ * @typedef {object} TreeNews
+ * @property {number} count                ニュースの数
+ * @property {number} unread               まだ読んでいないニュースの数
+ */
+
+/**
+ * listNews の戻り値の1件(ニュースの一覧)。
+ * @typedef {object} NewsSummary
+ * @property {number} serverId
+ * @property {number} newsId
+ * @property {number} projectId
+ * @property {string} title
+ * @property {string} summary              概要(なければ空)
+ * @property {string} authorName
+ * @property {string|null} createdOn       ISO 8601
+ * @property {boolean} unread
+ */
+
+/**
+ * getNews の戻り値(ニュースの本文)。
+ * @typedef {object} NewsData
+ * @property {number} serverId
+ * @property {number} newsId
+ * @property {number} projectId
+ * @property {string} title
+ * @property {string} summary
+ * @property {string} authorName
+ * @property {string|null} createdOn
+ * @property {string} descriptionHtml      本文(サーバーのテキスト書式で HTML にしたもの)
+ * @property {string[]} breadcrumb         プロジェクトの階層(上から)
+ * @property {string} url                  Redmine のニュースのページ
+ * @property {boolean} unread              開く前に未読だったか
  */
 
 /**

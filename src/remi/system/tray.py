@@ -166,10 +166,15 @@ class Tray:
         return resolve_language(self.ctx.settings.get("language"))
 
     def unread_total(self) -> int:
-        # ツリー・一覧と同じく、一覧に出すチケット(表示するチケットと絞り込みの選択)の未読だけを数える
+        # ツリー・一覧と同じく、一覧に出すチケット(表示するチケットと絞り込みの選択)の未読だけを数える。
+        # 監視しているニュースの未読も含める(ニュースを監視するのは、情報を取りに行きたいときなので。設計書 §5.6)
         scope = self.ctx.relation_scope()
-        return sum(sum(self.ctx.issues.unread_by_project(s.server_id, scope).values())
-                   for s in self.ctx.servers.list(enabled_only=True))
+        total = 0
+        for s in self.ctx.servers.list(enabled_only=True):
+            total += sum(self.ctx.issues.unread_by_project(s.server_id, scope).values())
+            watched = self.ctx.projects.projects_with_setting(s.server_id, "watch_news")
+            total += sum(c for pid, c in self.ctx.news.unread_by_project(s.server_id).items() if pid in watched)
+        return total
 
     def status_text(self) -> str:
         times = [s.last_synced_at for s in self.ctx.servers.list(enabled_only=True) if s.last_synced_at]
@@ -265,7 +270,7 @@ class Tray:
         self._refresh_menu()
 
     def _on_event(self, event: dict[str, Any]) -> None:
-        if event.get("type") in ("dataChanged", "syncState", "serversChanged", "settingsChanged",
+        if event.get("type") in ("dataChanged", "newsChanged", "syncState", "serversChanged", "settingsChanged",
                                  "projectSettingsChanged"):
             try:
                 self.refresh()

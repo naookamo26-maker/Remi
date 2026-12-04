@@ -52,6 +52,7 @@ class FakeRedmine:
         self.priorities = [{"id": 2, "name": "通常"}, {"id": 3, "name": "高め"}]
         self.issues: dict[int, dict] = {}
         self.versions: dict[int, dict] = {}
+        self.news: dict[int, dict] = {}
         # カスタムフィールドの定義(/custom_fields.json は管理者だけ)と、プロジェクトのカテゴリ
         self.custom_fields: list[dict] = []
         self.notes_editable = True  # コメントの編集を許すか(False なら 403)
@@ -97,6 +98,16 @@ class FakeRedmine:
                  "created_on": now(), "updated_on": now()}
             self.versions[vid] = v
             return v
+
+    def add_news(self, nid: int, project_id: int, title: str, *, author: int = 7, summary: str = "",
+                 description: str = "", created_on: str | None = None) -> dict:
+        """ニュースを足す(Redmine と同じく、一覧は新しいものから返す)。"""
+        with self._lock:
+            proj = next((p for p in self.projects if p["id"] == project_id), {"id": project_id, "name": "?"})
+            n = {"id": nid, "project": {"id": project_id, "name": proj["name"]}, "author": self._user_ref(author),
+                 "title": title, "summary": summary, "description": description, "created_on": created_on or now()}
+            self.news[nid] = n
+            return n
 
     def update_version(self, vid: int, **changes) -> None:
         with self._lock:
@@ -366,6 +377,16 @@ class FakeRedmine:
             if m:
                 u = self.users.get(int(m.group(1)))  # グループ・見えないユーザーは 404
                 return (200, {"user": u}) if u else (404, {})
+            m = re.match(r"^/projects/(\d+)/news\.json$", path)
+            if m or path == "/news.json":
+                pid = int(m.group(1)) if m else None
+                if pid is not None and not any(p["id"] == pid for p in self.projects):
+                    return 404, {}
+                # プロジェクトのニュースは、子プロジェクトのものも含む
+                scope = None if pid is None else {pid} | self._descendants(pid)
+                items = sorted((n for n in self.news.values() if scope is None or n["project"]["id"] in scope),
+                               key=lambda n: (n["created_on"], n["id"]), reverse=True)
+                return 200, self._page(items, query, "news")
             m = re.match(r"^/projects/(\d+)/versions\.json$", path)
             if m:
                 pid = int(m.group(1))
@@ -465,6 +486,10 @@ class FakeRedmine:
                     return 404, {}
                 return 200, (a["content"], a["content_type"])
             return 404, {}
+
+    def _descendants(self, pid: int) -> set[int]:
+        kids = {p["id"] for p in self.projects if (p.get("parent") or {}).get("id") == pid}
+        return kids.union(*(self._descendants(k) for k in kids)) if kids else set()
 
     @staticmethod
     def _page(items: list, query: dict[str, str], key: str) -> dict:

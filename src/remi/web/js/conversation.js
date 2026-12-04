@@ -8,6 +8,7 @@ import { icon } from "./icons.js";
 import { IssueHeader } from "./issue-header.js";
 import { pendingMessage, renderTimeline } from "./timeline.js";
 import { confirmDialog, contextMenu, lightbox } from "./ui.js";
+import { renderNews } from "./news-view.js";
 import { renderVersion } from "./version-view.js";
 
 /** @typedef {import("./types.js").ConversationData} ConversationData */
@@ -52,13 +53,41 @@ export class Conversation {
     return this.inFlight.has(issueKey(this.data));
   }
 
-  showEmpty() {
+  showEmpty(message = t("conv.selectIssue")) {
     this._loadSeq = (this._loadSeq || 0) + 1; // 読み込み中のチケットの応答・表示のタイマーは、もう使わない
     this.data = null;
     this.version = null;
-    this._versionToken = null; // 読み込み中のバージョンの表示は描かない
+    this.news = null;
+    this._versionToken = null; // 読み込み中のバージョン・ニュースの表示は描かない
     this.composer = null;
-    clear(this.root).append(h("div", { class: "welcome" }, h("p", { class: "muted" }, t("conv.selectIssue"))));
+    clear(this.root).append(h("div", { class: "welcome" }, h("p", { class: "muted" }, message)));
+  }
+
+  /**
+   * ニュースの本文を表示する。markRead なら既読にする(設計書 §5.6)
+   * @param {number} serverId
+   * @param {number} newsId
+   * @returns {Promise<import("./types.js").NewsData|null>} 表示したニュース(なくなっていた・別の表示へ移ったときは null)
+   */
+  async showNews(serverId, newsId, { markRead = true } = {}) {
+    const token = Symbol();
+    this._versionToken = token;
+    this._loadSeq = (this._loadSeq || 0) + 1;
+    this.data = null;
+    this.composer = null;
+    let d;
+    try {
+      d = await call("getNews", { serverId, newsId, markRead });
+    } catch (e) {
+      if (this._versionToken === token) this.showEmpty(t("news.select"));
+      if (e.code !== "not_found") throw e;
+      return null;
+    }
+    if (this._versionToken !== token) return null;
+    this.version = null;
+    this.news = { serverId, newsId };
+    clear(this.root).append(renderNews(d, this.app));
+    return d;
   }
 
   /**
@@ -90,6 +119,7 @@ export class Conversation {
     this._loadSeq = (this._loadSeq || 0) + 1; // 読み込み中のチケットの応答・表示のタイマーは、もう使わない
     this.data = null;
     this.version = null;
+    this.news = null;
     this.composer = null;
     clear(this.root).append(h("div", { class: "welcome" },
       h("h2", {}, t("welcome.title")),
@@ -101,8 +131,9 @@ export class Conversation {
   // 開く(open=true)と既読にする。届いた更新で描き直すときは markRead を app が判断する
   async load(serverId, issueId, { markRead = true, keepScroll = false, resetLimit = false } = {}) {
     if (resetLimit) this.limit = PAGE;
-    this._versionToken = null; // 読み込み中のバージョンの表示は描かない
+    this._versionToken = null; // 読み込み中のバージョン・ニュースの表示は描かない
     this.version = null;
+    this.news = null;
     // 別のチケットを開くとき、少し待っても表示できなければ、読み込み中と出す(前のチケットが残ったままにしない)
     const seq = (this._loadSeq = (this._loadSeq || 0) + 1);
     const loadingTimer = issueKey(this.data) !== `${serverId}:${issueId}`

@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 
 PREVIEW_CHARS = 120
 PROTOCOL = "remi"
-_OPEN_URL = re.compile(rf"^{PROTOCOL}://open/?\?server=(\d{{1,9}})&issue=(\d{{1,12}})/?$")
+_OPEN_URL = re.compile(rf"^{PROTOCOL}://open/?\?server=(\d{{1,9}})&(issue|news)=(\d{{1,12}})/?$")
 
 
 def open_url(server_id: int, issue_id: int) -> str:
@@ -36,10 +36,24 @@ def open_url(server_id: int, issue_id: int) -> str:
     return f"{PROTOCOL}://open?server={int(server_id)}&issue={int(issue_id)}"
 
 
-def parse_open_url(url: str) -> tuple[int, int] | None:
-    """remi://open?server=1&issue=2 → (1, 2)。ほかの形は受け付けない(だれでも開けるURLなので、厳しく見る)。"""
+def open_news_url(server_id: int, news_id: int) -> str:
+    """ニュースの通知を押したときに開くURL。"""
+    return f"{PROTOCOL}://open?server={int(server_id)}&news={int(news_id)}"
+
+
+def parse_open_target(url: str) -> tuple[str, int, int] | None:
+    """remi://open?server=1&issue=2 → ("open", 1, 2)、remi://open?server=1&news=3 → ("open_news", 1, 3)。
+    多重起動の依頼(single_instance)と同じ形。ほかの形は受け付けない(だれでも開けるURLなので、厳しく見る)。"""
     m = _OPEN_URL.match((url or "").strip())
-    return (int(m.group(1)), int(m.group(2))) if m else None
+    if not m:
+        return None
+    return ("open" if m.group(2) == "issue" else "open_news", int(m.group(1)), int(m.group(3)))
+
+
+def parse_open_url(url: str) -> tuple[int, int] | None:
+    """remi://open?server=1&issue=2 → (1, 2)。チケットのURLだけ(ニュースは parse_open_target)。"""
+    target = parse_open_target(url)
+    return (target[1], target[2]) if target and target[0] == "open" else None
 
 
 def toast_tag(server_id: int, issue_id: int) -> tuple[str, str]:
@@ -47,12 +61,24 @@ def toast_tag(server_id: int, issue_id: int) -> tuple[str, str]:
     return f"{server_id}-{issue_id}", f"s{server_id}"
 
 
+def news_toast_tag(server_id: int, news_id: int) -> tuple[str, str]:
+    """ニュースの通知のタグとグループ。チケットのタグ(数字-数字)と重ならないよう、n を付ける。"""
+    return f"{server_id}-n{news_id}", f"s{server_id}"
+
+
 @dataclass
 class Notification:
     title: str
     body: str
     server_id: int
-    issue_id: int
+    issue_id: int  # ニュースの通知では 0
+    news_id: int | None = None  # ニュースの通知(設計書 §5.6)
+
+    def tag(self) -> tuple[str, str]:
+        return news_toast_tag(self.server_id, self.news_id) if self.news_id else toast_tag(self.server_id, self.issue_id)
+
+    def url(self) -> str:
+        return open_news_url(self.server_id, self.news_id) if self.news_id else open_url(self.server_id, self.issue_id)
 
 
 class ToastBackend:
@@ -76,14 +102,17 @@ class ToastBackend:
     def show(self, n: Notification, on_click: Callable[[], None]) -> None:
         if self._toaster is None:
             # 本文・件名はログに残さない(ログは平文で保存され、問い合わせのときに渡すこともある)
-            log.info("notification: server %s issue #%s", n.server_id, n.issue_id)
+            if n.news_id:
+                log.info("notification: server %s news %s", n.server_id, n.news_id)
+            else:
+                log.info("notification: server %s issue #%s", n.server_id, n.issue_id)
             return
         from windows_toasts import Toast
 
-        tag, group = toast_tag(n.server_id, n.issue_id)
+        tag, group = n.tag()
         # 押したときは remi: プロトコルで開く(履歴から押したとき・アプリの終了後も届く)。表示中のトーストを
         # 押したときは、すぐ開けるよう on_activated でも開く(同じチケットを2回開いても表示は変わらない)
-        toast = Toast(text_fields=[n.title, n.body], group=group, launch_action=open_url(n.server_id, n.issue_id),
+        toast = Toast(text_fields=[n.title, n.body], group=group, launch_action=n.url(),
                       on_activated=lambda _args: on_click())
         toast.tag = tag  # 同じタグの通知は置き換わる(チケットごとに1つにする)
         self._toaster.show_toast(toast)
@@ -99,11 +128,17 @@ class ToastBackend:
 
     def remove(self, server_id: int, issue_id: int) -> None:
         """そのチケットの通知を、通知センターから消す(アプリで読んだとき)。"""
+        self._remove(*toast_tag(server_id, issue_id))
+
+    def remove_news(self, server_id: int, news_id: int) -> None:
+        """そのニュースの通知を、通知センターから消す(アプリで読んだとき)。"""
+        self._remove(*news_toast_tag(server_id, news_id))
+
+    def _remove(self, tag: str, group: str) -> None:
         if self._toaster is None:
             return
         from winrt.windows.ui.notifications import ToastNotificationManager
 
-        tag, group = toast_tag(server_id, issue_id)
         ToastNotificationManager.history.remove_grouped_tag_with_id(tag, group, APP_USER_MODEL_ID)
 
     def shown_issues(self) -> list[tuple[int, int]]:
@@ -122,10 +157,11 @@ class ToastBackend:
 
 class Notifier:
     def __init__(self, ctx: AppContext, api, on_open: Callable[[int, int], None],
-                 backend: Any | None = None) -> None:
+                 backend: Any | None = None, on_open_news: Callable[[int, int], None] | None = None) -> None:
         self.ctx = ctx
         self.api = api  # RemiApi(表示中のチケットとアクティブ状態を知るため)
         self.on_open = on_open
+        self.on_open_news = on_open_news
         self.backend = backend or ToastBackend()
         self._snooze_until = 0.0
         self._lock = threading.Lock()
@@ -157,15 +193,18 @@ class Notifier:
             return time.monotonic() < self._snooze_until
 
     # --- 判定 ---------------------------------------------------------------------
-    def _wanted(self, server_id: int, comment: dict[str, Any]) -> bool:
+    def _notify_on(self, server_id: int, project_id: int) -> bool:
+        """通知のON/OFF: 全体 → サーバー → プロジェクト(継承あり)。一時停止中は出さない。"""
         if not self.ctx.settings.get("notify_enabled") or self.snoozed:
             return False
         server = self.ctx.servers.get(server_id)
         if server is None:
             return False
-        project = self.ctx.projects.effective_setting(server_id, comment["project_id"], "notify")
-        enabled = server.notify_enabled if project is None else project
-        if not enabled:
+        project = self.ctx.projects.effective_setting(server_id, project_id, "notify")
+        return server.notify_enabled if project is None else project
+
+    def _wanted(self, server_id: int, comment: dict[str, Any]) -> bool:
+        if not self._notify_on(server_id, comment["project_id"]):
             return False
         # 一覧に出さないチケット(表示するチケット・絞り込みの選択から外れたもの)は通知しない。
         # ツリー・一覧・トレイの未読数と同じ判定にする
@@ -198,6 +237,42 @@ class Notifier:
             body += "\n" + t("notify.others", lang, count=others)
         return Notification(title, body, server_id, first["issue_id"])
 
+    # --- ニュース(設計書 §5.6) --------------------------------------------------------------
+    def _news_wanted(self, server_id: int, item: dict[str, Any]) -> bool:
+        if not self._notify_on(server_id, item["project_id"]):
+            return False
+        n = self.ctx.news.get(server_id, item["news_id"])
+        if n is None or n.read:
+            return False  # 届いてすぐ読んだ・消された
+        # 表示中(ウィンドウがアクティブで開いている)のニュースは通知しない
+        return not (getattr(self.api, "active", False)
+                    and getattr(self.api, "open_news", None) == (server_id, item["news_id"]))
+
+    def build_news(self, server_id: int, items: list[dict[str, Any]]) -> Notification | None:
+        """新しいニュースの通知。1回の同期で複数届いたら「新しいニュース N件」として1回にまとめる。"""
+        wanted = [x for x in items if self._news_wanted(server_id, x)]
+        if not wanted:
+            return None
+        lang = resolve_language(self.ctx.settings.get("language"))
+        latest = wanted[-1]  # いちばん新しいもの(押すと、これを開く)
+
+        def project_name(pid: int) -> str:
+            p = self.ctx.projects.get(server_id, pid)
+            return p.name if p else ""
+
+        if len(wanted) == 1:
+            title = t("notify.newsTitle", lang, title=latest["title"])
+            caption = t("notify.newsCaption", lang, project=project_name(latest["project_id"]), user=latest["author_name"])
+            summary = " ".join((latest.get("summary") or "").split())
+            if len(summary) > PREVIEW_CHARS:
+                summary = summary[:PREVIEW_CHARS] + "…"
+            body = caption + (f"\n{summary}" if summary else "")
+        else:
+            title = t("notify.newsMany", lang, count=len(wanted))
+            names = list(dict.fromkeys(project_name(x["project_id"]) for x in reversed(wanted)))
+            body = " · ".join(n for n in names if n) + "".join(f"\n・{x['title']}" for x in reversed(wanted[-3:]))
+        return Notification(title, body, server_id, 0, news_id=latest["news_id"])
+
     # --- 読んだチケットの通知を消す ---------------------------------------------------------
     def _clear_read(self, server_id: int, issue_ids: list[int]) -> None:
         """未読がなくなったチケットの通知を、通知センターから消す。issue_ids が空なら(すべて既読にした)、
@@ -213,6 +288,25 @@ class Notifier:
                 remove(server_id, iid)
 
     def _on_event(self, event: dict[str, Any]) -> None:
+        if event.get("type") == "newsChanged" and event.get("source") == "read":
+            # 読んだニュースの通知を、通知センターから消す
+            remove = getattr(self.backend, "remove_news", None)
+            try:
+                for nid in (event.get("newsIds") or []) if remove else []:
+                    remove(event["serverId"], nid)
+            except Exception:  # noqa: BLE001 - 消せなくてもアプリは止めない
+                log.exception("failed to remove news notifications")
+            return
+        if event.get("type") == "newNews":
+            n = self.build_news(event["serverId"], event.get("news") or [])
+            if n is None:
+                return
+            news_id = n.news_id
+            try:
+                self.backend.show(n, lambda: self.on_open_news and self.on_open_news(n.server_id, news_id))
+            except Exception:  # noqa: BLE001 - 通知に失敗してもアプリは止めない
+                log.exception("failed to show a notification")
+            return
         if event.get("type") == "dataChanged" and event.get("source") == "read":
             try:
                 self._clear_read(event["serverId"], list(event.get("issueIds") or []))

@@ -595,6 +595,21 @@ def test_f5_refetches_open_issue_without_reloading(page, remi, fake):
     assert not page.errors, page.errors
 
 
+def test_issue_without_comments_stops_loading_after_first_fetch(page, remi, fake, db):
+    """コメントも添付もないチケットを初めて開いたら、取得が終わった時点で「読み込んでいます」を消す。"""
+    seed(fake)
+    add_server(remi, fake)
+    with db.tx() as c:  # #11(コメントなし)の履歴を、まだ取得していない状態に戻す
+        c.execute("UPDATE issues SET journals_synced_on = NULL WHERE issue_id = 11")
+    page.goto(remi.server.start_url)
+    page.locator(".issue", has_text="メールの宛先を追加したい").click()
+    conv = page.locator(".pane-conv")
+    playwright_api.expect(conv.locator("h1")).to_contain_text("メールの宛先を追加したい")
+    playwright_api.expect(conv.locator(".system.loading")).to_have_count(0, timeout=8000)
+    assert remi.ctx.issues.journals_synced(1, 11)
+    assert not page.errors, page.errors
+
+
 def test_list_keys_search_shortcut_and_lightbox(page, remi, fake):
     seed(fake)
     add_server(remi, fake)
@@ -2181,4 +2196,82 @@ def test_version_events_filter_by_kind(page, remi, fake):
     playwright_api.expect(conv.locator("h1")).to_contain_text("v1.0")
     playwright_api.expect(filt.get_by_role("button", name="すべて")).to_have_attribute("aria-pressed", "true")
     playwright_api.expect(cards).to_have_count(total + 1)
+    assert not page.errors, page.errors
+
+
+def test_watch_news_in_project_and_read(page, remi, fake):
+    """プロジェクトの歯車で「ニュースを監視する」をオンにすると、ツリーに「ニュース」が出て、一覧・本文で読める(設計書 §5.6)。"""
+    seed(fake)
+    fake.add_news(1, 2, "古いお知らせ", summary="前からあったもの")
+    add_server(remi, fake)
+    page.goto(remi.server.start_url)
+    playwright_api.expect(page.locator(".issue")).to_have_count(2, timeout=20000)
+    playwright_api.expect(page.locator(".tree .node.news")).to_have_count(0)
+    row = page.locator(".tree .node", has_text="基幹システム").first
+    row.hover()
+    row.locator(".node-gear").click()
+    group = page.get_by_role("group", name="ニュースを監視する")
+    # 継承: サーバーの既定(オフ)に従う
+    playwright_api.expect(group.get_by_role("button", name="継承")).to_have_attribute("aria-pressed", "true")
+    group.get_by_role("button", name="オン").click()
+    news = page.locator(".tree .node.news")
+    playwright_api.expect(news).to_be_visible(timeout=20000)
+    page.keyboard.press("Escape")
+    # 監視を始めたときにあったニュースは既読(印なし)
+    playwright_api.expect(news.locator(".count-inline")).to_have_text("(1)")
+    playwright_api.expect(news.locator(".dot")).to_have_count(0)
+    # 新しいニュースが届くと未読になる
+    fake.add_news(2, 2, "リリースのお知らせ", author=8, summary="v1.2 の内容",
+                  description="**v1.2** をリリースします。#10 を含みます。")
+    remi.sync.sync_now()
+    playwright_api.expect(news.locator(".dot.changed")).to_be_visible(timeout=20000)
+    news.click()
+    playwright_api.expect(page.locator(".list-title h2")).to_have_text("ニュース")
+    playwright_api.expect(page.locator(".crumb-path")).to_have_text("基幹システム › 受注管理")
+    items = page.locator(".issue.news-item")
+    playwright_api.expect(items).to_have_count(2)
+    playwright_api.expect(items.first).to_have_class(re.compile("unread"))
+    playwright_api.expect(items.first.locator(".badge")).to_have_text("新着")
+    # 並べ替え・絞り込み・プリセットは使わない
+    playwright_api.expect(page.locator(".lbtn-sort")).to_be_hidden()
+    playwright_api.expect(page.locator(".lbtn-filter")).to_be_hidden()
+    conv = page.locator(".pane-conv")
+    playwright_api.expect(conv).to_contain_text("ニュースを選ぶと本文が表示されます")
+    items.first.click()
+    playwright_api.expect(conv.locator("h1")).to_contain_text("リリースのお知らせ")
+    playwright_api.expect(conv.locator(".content strong")).to_have_text("v1.2")
+    playwright_api.expect(conv).to_contain_text("v1.2 の内容")
+    # 開くと既読になり、印が消える
+    playwright_api.expect(news.locator(".dot")).to_have_count(0, timeout=10000)
+    playwright_api.expect(items.first).not_to_have_class(re.compile("unread"))
+    # 本文の #10 から、チケットを開ける
+    conv.locator("a", has_text="#10").click()
+    playwright_api.expect(conv.locator("h1")).to_contain_text("CSVが文字化けする", timeout=15000)
+    # 戻ると、ニュースに戻る
+    page.keyboard.press("Alt+ArrowLeft")
+    playwright_api.expect(conv.locator("h1")).to_contain_text("リリースのお知らせ", timeout=10000)
+    assert not page.errors, page.errors
+
+
+def test_server_default_watches_news_and_notification_opens_it(page, remi, fake):
+    """サーバーの⚙ダイアログの「ニュースを監視する」は、継承しているプロジェクトに効く。通知から開くと、ツリーの選択も合わせる。"""
+    seed(fake)
+    fake.add_news(1, 2, "お知らせ")
+    add_server(remi, fake)
+    page.goto(remi.server.start_url)
+    playwright_api.expect(page.locator(".issue")).to_have_count(2, timeout=20000)
+    row = page.locator(".tree .node.server")
+    row.hover()
+    row.locator(".node-gear").click()
+    page.get_by_label("ニュースを監視する(プロジェクトの設定が「継承」のときの既定)").check()
+    page.get_by_role("button", name="保存").click()
+    playwright_api.expect(page.locator(".tree .node.news")).to_be_visible(timeout=20000)
+    assert remi.ctx.servers.get(1).watch_news is True
+    # 通知を押したとき(openNews): そのニュースのプロジェクトの「ニュース」を選び、本文を開く
+    page.locator(".tree .node", has_text="すべて").first.click()
+    remi.ctx.bus.publish("openNews", serverId=1, newsId=1)
+    conv = page.locator(".pane-conv")
+    playwright_api.expect(conv.locator("h1")).to_contain_text("お知らせ", timeout=15000)
+    playwright_api.expect(page.locator(".tree .node.news.selected")).to_be_visible()
+    playwright_api.expect(page.locator(".issue.news-item.selected")).to_contain_text("お知らせ")
     assert not page.errors, page.errors

@@ -155,6 +155,8 @@ def load_tasks() -> list[ScheduledTask]:
     """設定を読む。なければ、何も実行しない。誤りは記録して、その項目だけを使わない。"""
     text = read_text()
     if text is None:
+        # 実行されないときに、設定がない(exe に埋め込まれていない)のか、時刻を待っているのかを、ログで区別できるようにする
+        log.info("no scheduled tasks are configured")
         return []
     try:
         tasks, errors = parse(json.loads(text))
@@ -163,6 +165,7 @@ def load_tasks() -> list[ScheduledTask]:
         return []
     for e in errors:
         log.warning("scheduled task ignored: %s", e)
+    log.info("scheduled tasks loaded: %d", len(tasks))
     return tasks
 
 
@@ -202,6 +205,11 @@ def run_command(task: ScheduledTask, base: Path) -> int | None:
             _running.discard(proc)
     log.info("scheduled task %s: %s exited with %s", task.name, cmd[0], code)
     return code
+
+
+def _fmt(ts: float) -> str:
+    """ログに書く時刻(PC の現地時刻)。"""
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
 
 
 # 実行中のコマンド。Remi を終了するときに止める(外部のプロセスを残さない)
@@ -260,6 +268,8 @@ class TaskScheduler:
         """起動したときの実行(run_at_startup)を済ませてから、間隔ごとの確認を始める(別のスレッドで)。"""
         if not self.tasks:
             return
+        for line in self.describe():
+            log.info("%s", line)
         _shutdown.clear()
         self._thread = threading.Thread(target=self._loop, name="scheduled-tasks", daemon=True)
         self._thread.start()
@@ -273,6 +283,28 @@ class TaskScheduler:
             t.join(timeout)
             return not t.is_alive()
         return True
+
+    def describe(self) -> list[str]:
+        """タスクごとの、前回の実行時刻と次に実行する予定(起動したときにログに書く。英語)。"""
+        now = self.clock()
+        lines = []
+        for task in self.tasks:
+            last = self.settings.get(self.key(task))
+            head = f"scheduled task {task.name}: every {task.interval_minutes} min"
+            if last is None:
+                when = "at startup" if task.run_at_startup else f"at {_fmt(now + task.interval_seconds)}"
+                lines.append(f"{head}, never run, next run {when}")
+                continue
+            last = float(last)
+            due = last + task.interval_seconds
+            if task.run_at_startup:
+                when = "at startup"
+            elif due <= now or now < last:
+                when = "now (overdue)"
+            else:
+                when = f"at {_fmt(due)}"
+            lines.append(f"{head}, last run {_fmt(last)}, next run {when}")
+        return lines
 
     def _loop(self) -> None:
         self.run_due(startup=True)
@@ -299,6 +331,7 @@ class TaskScheduler:
                 continue
             # 先に時刻を記録する(実行中に終了しても、次の起動ですぐ繰り返さない)
             self.settings.set(self.key(task), now)
+            log.info("scheduled task %s: running", task.name)
             try:
                 self.runner(task, self.base)
             except Exception:  # noqa: BLE001 - タスクの失敗で、Remi を止めない

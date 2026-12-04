@@ -8,6 +8,7 @@ from remi.events import EventBus
 from remi.store.db import Database
 from remi.store.issues import DEFAULT_RELATIONS, RELATIONS, IssueStore, RelationScope
 from remi.store.masters import MasterStore
+from remi.store.news import NewsStore
 from remi.store.projects import ProjectStore
 from remi.store.servers import ServerStore
 from remi.store.settings import Settings
@@ -24,6 +25,7 @@ class AppContext:
     masters: MasterStore = field(init=False)
     issues: IssueStore = field(init=False)
     versions: VersionStore = field(init=False)
+    news: NewsStore = field(init=False)
 
     def __post_init__(self) -> None:
         self.settings = Settings(self.db)
@@ -32,6 +34,7 @@ class AppContext:
         self.masters = MasterStore(self.db)
         self.issues = IssueStore(self.db)
         self.versions = VersionStore(self.db)
+        self.news = NewsStore(self.db)
 
     def relation_scope(self, relation_filter: str | None = None) -> RelationScope:
         """出すチケットの範囲(プロジェクトごとの「表示するチケット」)。

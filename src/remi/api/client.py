@@ -282,6 +282,12 @@ class RedmineClient:
         """プロジェクトのバージョン(ほかのプロジェクトから共有されたものを含む)。ページングはない。"""
         return self.get_json(f"/projects/{project_id}/versions.json").get("versions", [])
 
+    def news(self, project_id: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        """新しいニュースから limit 件(最大100)。project_id を渡すと、そのプロジェクト(と子プロジェクト)のもの。
+        ページはたどらない(同期のたびに1回だけ呼ぶ。設計書 §5.6)。"""
+        path = f"/projects/{project_id}/news.json" if project_id is not None else "/news.json"
+        return self.get_json(path, {"limit": limit, "offset": 0}).get("news", [])
+
     def version(self, version_id: int) -> dict[str, Any]:
         return self.get_json(f"/versions/{version_id}.json")["version"]
 

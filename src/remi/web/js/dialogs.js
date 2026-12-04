@@ -36,7 +36,7 @@ function sameOrigin(a, b) {
 
 export function serverDialog(app, server = null) {
   const s = server || { name: "", url: "", textFormat: "common_mark", pollInterval: 180, notifyEnabled: true,
-    proxyMode: "system", proxyUrl: "", enabled: true, watchVersions: false };
+    proxyMode: "system", proxyUrl: "", enabled: true, watchVersions: false, watchNews: false };
   const group = `g${++uid}`;
   const name = h("input", { type: "text", value: s.name, autocomplete: "off" });
   const url = h("input", { type: "url", value: s.url, placeholder: "https://redmine.example.com", autocomplete: "off" });
@@ -54,6 +54,8 @@ export function serverDialog(app, server = null) {
     h("option", { value: sec, selected: sec === s.pollInterval }, t("server.minutes", { count: sec / 60 }))));
   const notify = h("input", { type: "checkbox", checked: s.notifyEnabled });
   const versions = h("input", { type: "checkbox", checked: !!s.watchVersions });
+  // ニュースを監視するかの既定(プロジェクトの設定が「継承」のときに使う。設計書 §5.6)
+  const news = h("input", { type: "checkbox", checked: !!s.watchNews });
   const proxySystem = h("input", { type: "radio", name: `${group}-proxy`, checked: s.proxyMode !== "manual" });
   const proxyManual = h("input", { type: "radio", name: `${group}-proxy`, checked: s.proxyMode === "manual" });
   const proxyUrl = h("input", { type: "text", value: s.proxyUrl || "", placeholder: "http://proxy.example.com:8080",
@@ -122,7 +124,7 @@ export function serverDialog(app, server = null) {
       serverId: server?.serverId ?? null, name: name.value.trim(), url: url.value.trim(),
       apiKey: key.value.trim() || null,
       textFormat: formats.map((r) => r.querySelector("input")).find((i) => i.checked).value,
-      pollInterval: Number(poll.value), notifyEnabled: notify.checked, watchVersions: versions.checked, enabled: enabled.checked,
+      pollInterval: Number(poll.value), notifyEnabled: notify.checked, watchVersions: versions.checked, watchNews: news.checked, enabled: enabled.checked,
       proxyMode: proxyManual.checked ? "manual" : "system", proxyUrl: proxyUrl.value.trim() || null,
     };
     if (probe) Object.assign(data, { userId: probe.userId, login: probe.login, userName: probe.name, groupIds: probe.groupIds });
@@ -148,6 +150,7 @@ export function serverDialog(app, server = null) {
         field(t("server.pollInterval"), poll),
         h("span", { class: "label" }, t("server.notifications")), h("label", {}, notify, t("server.notifyNew")),
         h("span", { class: "label" }, t("server.milestones")), h("label", {}, versions, t("server.showVersions")),
+        h("span", { class: "label" }, t("server.news")), h("label", {}, news, t("server.watchNews")),
         h("span", { class: "label" }, t("server.proxy")),
         h("div", { class: "inline" }, h("label", {}, proxySystem, t("server.proxySystem")),
           h("label", {}, proxyManual, t("server.proxyManual")), proxyUrl))),

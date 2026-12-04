@@ -21,6 +21,7 @@ const PATHS = {
   sort: '<path d="M8 4v16M4 16l4 4 4-4M16 20V4M12 8l4-4 4 4"/>',
   bookmark: '<path d="M6 3h12v18l-6-4-6 4z"/>', // 一覧の条件のプリセット
   flag: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
+  news: '<path d="M3 10v4h3l9 5V5L6 10z"/><path d="M18.5 9a3.5 3.5 0 0 1 0 6"/>', // ニュース(拡声器)
   grip: '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/>', // 並べ替えのつまみ(点を6つ)
 };
 

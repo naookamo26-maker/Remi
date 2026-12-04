@@ -27,10 +27,10 @@ _AUTH = b"remi-single-instance"
 
 
 def _valid(msg: Any) -> bool:
-    """受け付ける依頼: "show"・"quit" か ("open", サーバーID, チケットID)。"""
+    """受け付ける依頼: "show"・"quit" か ("open", サーバーID, チケットID)・("open_news", サーバーID, ニュースID)。"""
     if msg in ("show", "quit"):
         return True
-    return (isinstance(msg, tuple) and len(msg) == 3 and msg[0] == "open"
+    return (isinstance(msg, tuple) and len(msg) == 3 and msg[0] in ("open", "open_news")
             and all(isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in msg[1:]))
 
 

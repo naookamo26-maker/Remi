@@ -286,6 +286,17 @@ def test_edited_or_deleted_comment_and_removed_attachment_update_screen(setup, f
     assert issues.attachments(sid, 1) == []
 
 
+def test_first_fetch_without_comments_updates_screen(setup, fake):
+    """コメントも添付もないチケットでも、初めて取得したときは画面を更新させる(「取得中」を消す)。"""
+    sync, issues, sid = setup
+    fake.add_issue(1, 2, "コメントなし", updated_on=ts(60))
+    sync.sync_changes()
+    assert not issues.journals_synced(sid, 1)
+    assert sync.fetch_journals(1).changed_issue_ids == {1}
+    assert issues.journals_synced(sid, 1)
+    assert sync.fetch_journals(1).changed_issue_ids == set()  # 2回目は、何も変わっていなければ知らせない
+
+
 def test_fetch_journals_resolves_names_in_details(setup, fake, db):
     """変更履歴に出てくる、知らないバージョン・カテゴリ・ユーザーの名前を問い合わせて覚える(見えないものは #ID)。"""
     from remi.store.masters import MasterStore

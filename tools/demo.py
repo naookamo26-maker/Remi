@@ -97,6 +97,13 @@ def seed(fake) -> None:
     fake.add_issue(1502, 2, "得意先マスタの一括更新", assigned_to=7, status_id=5, version=32, updated_on=ts(900))
     fake.add_issue(1503, 2, "受注番号の採番ルール変更", assigned_to=7, version=32, updated_on=ts(700))
     fake.add_issue(1504, 3, "棚卸しCSVの取り込み", assigned_to=8, version=33, updated_on=ts(800))
+    # ニュース(--news で監視する)
+    fake.add_news(11, 2, "受注管理の担当者変更について", author=8, created_on=ts(20000),
+                  summary="12月から受注管理の窓口が田中さんに変わります。")
+    fake.add_news(12, 2, "得意先マスタの一括更新手順を公開しました", author=7, created_on=ts(5000),
+                  summary="Wiki に手順を掲載しました。作業前に必ずお読みください。")
+    fake.add_news(13, 1, "年末年始の問い合わせ窓口について", author=8, created_on=ts(9000),
+                  summary="12/29〜1/3 は問い合わせ窓口を休止します。")
 
 
 def change_versions(fake) -> None:
@@ -108,6 +115,17 @@ def change_versions(fake) -> None:
     fake.update_version(32, due_date="2026-12-22")
 
 
+def add_news(fake) -> None:
+    """ニュースの見本: 監視を始めたあとに届いたもの(未読になり、通知の対象になる)。"""
+    fake.add_news(14, 2, "検証環境のメンテナンスのお知らせ(12/6)", author=7, created_on=ts(1400),
+                  summary="12/6(土)9:00〜12:00 は検証環境を停止します。")
+    fake.add_news(15, 2, "12月15日 リリース(v1.2)の内容について", author=8, created_on=ts(5),
+                  summary="v1.2 では受注一覧の CSV 出力の文字化け修正、納期列の追加などを行います。",
+                  description="関係者各位\n\n12月15日(火)の夜間に **v1.2** をリリースします。主な変更は次のとおりです。\n\n"
+                              "- 受注一覧の CSV 出力で文字化けする不具合の修正(#1234)\n- 受注一覧に「納期」の列を追加(#1505)\n"
+                              "- 受注確定メールの宛先に営業担当を追加(#1229)\n\nリリース作業中(22:00〜24:00)は受注画面を利用できません。")
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--port", type=int, default=0)
@@ -115,6 +133,7 @@ def main() -> None:
     p.add_argument("--theme", default="system")
     p.add_argument("--unread", action="store_true", help="2件のコメントを未読にしておく")
     p.add_argument("--versions", action="store_true", help="基幹システムのバージョンをウォッチし、変化を記録しておく")
+    p.add_argument("--news", action="store_true", help="基幹システムのニュースを監視し、新しいニュースを未読にしておく")
     p.add_argument("--admin", action="store_true", help="管理者として接続する(カスタムフィールドの形式が分かる)")
     args = p.parse_args()
 
@@ -169,6 +188,14 @@ def main() -> None:
         engine.sync_versions()
         engine.client.close()
         ctx.bus.publish("versionsChanged", serverId=1, versionIds=[])
+    if args.news:
+        ctx.projects.set_setting(1, 1, "watch_news", True)
+        engine = ServerSync(db, 1, RedmineClient(fake.base_url, API_KEY, min_interval=0))
+        engine.sync_news()  # いまあるニュースを基準にする(既読)
+        add_news(fake)
+        engine.sync_news()  # 新しいニュース(未読)
+        engine.client.close()
+        ctx.bus.publish("newsChanged", serverId=1, newsIds=[])
     print(server.start_url, flush=True)
     try:
         while True:

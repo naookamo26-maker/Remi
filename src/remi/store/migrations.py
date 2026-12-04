@@ -274,6 +274,29 @@ INSERT OR IGNORE INTO settings(key, value)
 DELETE FROM settings WHERE key IN ('show_closed', 'version_show_closed')
 """
 
-MIGRATIONS: list[str] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10]
+# V11: プロジェクトのニュースの監視(設計書 §5.6)。プロジェクトの設定 watch_news(NULL=継承)と、
+# 継承をたどりきったときに使うサーバーの既定(servers.watch_news。初期値はオフ)。どちらも最初から用意して、
+# 「継承」が必ずどこかの値に行き着くようにする(マイルストーンでは、サーバーの既定を後から足した)。
+# news は取得したニュース。read は既読(プロジェクトで最初に取得したもの・自分の投稿は、既読で入れる)
+V11 = """
+ALTER TABLE servers ADD COLUMN watch_news INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE project_settings ADD COLUMN watch_news INTEGER;
+CREATE TABLE news (
+    server_id   INTEGER NOT NULL REFERENCES servers(server_id) ON DELETE CASCADE,
+    news_id     INTEGER NOT NULL,
+    project_id  INTEGER NOT NULL,
+    title       TEXT    NOT NULL DEFAULT '',
+    summary     TEXT,
+    description TEXT,
+    author_id   INTEGER,
+    author_name TEXT,
+    created_on  TEXT,
+    read        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (server_id, news_id)
+);
+CREATE INDEX news_project ON news(server_id, project_id)
+"""
+
+MIGRATIONS: list[str] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11]
 
 SCHEMA_VERSION = len(MIGRATIONS)

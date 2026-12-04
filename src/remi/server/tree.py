@@ -61,7 +61,11 @@ def build_tree(ctx: AppContext) -> dict[str, Any]:
             unsynced = {v.project_id for v in ctx.versions.list(sid) if not v.issues_synced and not v.closed}
             loading_projects = {pid for pid in watched if pid in by_id and by_id[pid].accessible
                                 and (pid not in seen or pid in unsynced)}
-        shown = monitored | (set(versions) & set(by_id))
+        # 監視しているニュース(設計書 §5.6)。ニュースがあるプロジェクトは、チケットがなくても出す
+        news_watched = ctx.projects.projects_with_setting(sid, "watch_news")
+        news_counts = {pid: c for pid, c in ctx.news.count_by_project(sid).items() if pid in news_watched}
+        news_unread = ctx.news.unread_by_project(sid)
+        shown = monitored | (set(versions) & set(by_id)) | (set(news_counts) & set(by_id))
         visible = visible_projects(projects, shown, s.show_all_projects)
         # 表示するものがなくて、ふだんは隠れているプロジェクトの数(「すべてのプロジェクトを表示」のリンクに出す)
         usual = visible_projects(projects, shown, False)
@@ -88,11 +92,18 @@ def build_tree(ctx: AppContext) -> dict[str, Any]:
                 "relations": [r for r in RELATIONS if r in relations.get(p.project_id, server_relations)],
                 "relationsOwn": p.project_id in own,
                 "versions": versions.get(p.project_id, []),
+                # ニュース(監視していて、1件以上あるときだけ)。未読は、このプロジェクト自身の分
+                "news": ({"count": news_counts[p.project_id], "unread": news_unread.get(p.project_id, 0)}
+                         if p.project_id in news_counts else None),
+                # 子孫を含む、未読のニュースの数(畳んだ行の印に使う)
+                "newsUnread": (news_unread.get(p.project_id, 0) if p.project_id in news_counts else 0)
+                + sum(k["newsUnread"] for k in kids),
                 "children": kids,
             }
 
         roots = [node(p) for p in sorted(children.get(None, []), key=lambda x: x.name.lower())]
         s_unread = sum(unread.values())
+        s_news_unread = sum(c for pid, c in news_unread.items() if pid in news_counts)
         total_unread += s_unread
         servers_out.append({
             "serverId": sid,
@@ -104,6 +115,7 @@ def build_tree(ctx: AppContext) -> dict[str, Any]:
             "retryAt": int(ctx.bus.retry_at(sid) * 1000) if s.last_error and ctx.bus.retry_at(sid) else None,
             "lastSyncedAt": s.last_synced_at,
             "unread": s_unread,
+            "newsUnread": s_news_unread,
             "syncing": "sync" in ctx.bus.activity(sid),  # 「今すぐ同期」の最中(同期ボタンの回転表示に使う)
             "count": sum(counts.values()),
             "showAllProjects": s.show_all_projects,

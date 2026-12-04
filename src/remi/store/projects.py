@@ -13,9 +13,13 @@ PROJECT_STATUS_ACTIVE = 1
 PROJECT_STATUS_CLOSED = 5
 PROJECT_STATUS_ARCHIVED = 9
 
-SETTING_KEYS = ("notify", "watch_versions")
-# ルートでの既定値(None = サーバー設定に従う)。watch_versions(マイルストーンを表示する)は、サーバーの既定(servers.watch_versions)に従う
-ROOT_DEFAULTS: dict[str, bool | None] = {"notify": None, "watch_versions": None}
+SETTING_KEYS = ("notify", "watch_versions", "watch_news")
+# ルートでの既定値(None = サーバー設定に従う)。watch_versions(マイルストーンを表示する)・watch_news(ニュースを監視する)は、
+# サーバーの既定(servers.watch_versions・servers.watch_news)に従う
+ROOT_DEFAULTS: dict[str, bool | None] = {"notify": None, "watch_versions": None, "watch_news": None}
+# 継承をたどりきったときに、サーバーの既定(servers の同じ名前の列)を使う設定。
+# 「継承」を選べる設定は、必ずここに入れて、サーバーの⚙ダイアログにも既定の項目を置く
+SERVER_DEFAULT_KEYS = ("watch_versions", "watch_news")
 
 
 @dataclass(frozen=True)
@@ -166,8 +170,8 @@ class ProjectStore:
             v = self.get_setting(server_id, pid, key)
             if v is not None:
                 return v
-        if key == "watch_versions":
-            r = self.db.query_one("SELECT watch_versions FROM servers WHERE server_id = ?", (server_id,))
+        if key in SERVER_DEFAULT_KEYS:
+            r = self.db.query_one(f"SELECT {key} FROM servers WHERE server_id = ?", (server_id,))
             return bool(r[0]) if r else False
         return ROOT_DEFAULTS[key]
 

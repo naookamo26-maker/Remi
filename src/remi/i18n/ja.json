@@ -195,6 +195,8 @@
   "list.filter.watching": "ウォッチ",
   "list.group": "グループ担当",
   "list.label": "チケット一覧",
+  "list.newsEmpty": "ニュースはありません。",
+  "list.newsNew": "新着",
   "list.noMatches": "条件に一致するチケットはありません。",
   "list.preset.conditions": "保存する条件",
   "list.preset.current": "プリセット「{name}」",
@@ -256,7 +258,15 @@
   "menu.openInBrowser": "外部ブラウザで開く",
   "menu.openRedmine": "Remiで開く",
   "menu.showVersions": "マイルストーンを表示する",
+  "menu.watchNews": "ニュースを監視する",
+  "news.select": "ニュースを選ぶと本文が表示されます。",
+  "news.summary": "概要",
   "notify.body": "{user}: {notes}",
+  "notify.newsCaption": "{project}のニュース · {user}",
+  "notify.newsMany": {
+    "other": "📢 新しいニュース {count}件"
+  },
+  "notify.newsTitle": "📢 {title}",
   "notify.others": {
     "other": "ほか {count}件の新着コメント"
   },
@@ -291,6 +301,7 @@
     "other": "{count}分"
   },
   "server.name": "表示名",
+  "server.news": "ニュース",
   "server.notGuessed": "最近のコメントからテキスト書式を推測できませんでした。Redmineと同じ設定を選んでください。",
   "server.notifications": "通知",
   "server.notifyNew": "このサーバーの新着コメントを通知する",
@@ -304,6 +315,7 @@
   "server.syncAndNotify": "同期と通知",
   "server.test": "接続テスト",
   "server.textFormat": "テキスト書式",
+  "server.watchNews": "ニュースを監視する(プロジェクトの設定が「継承」のときの既定)",
   "settings.addServer": "サーバーを登録…",
   "settings.appearance": "外観",
   "settings.autostart": "Windowsのサインイン時にRemiを起動する",
@@ -362,7 +374,7 @@
   "tree.all": "すべて",
   "tree.allServers": "すべてのサーバー",
   "tree.cannotSync": "同期できません。",
-  "tree.changedInside": "中に未読のコメントやバージョンの変化があります",
+  "tree.changedInside": "中に未読のコメント・ニュースやバージョンの変化があります",
   "tree.closedVersions": "終了したバージョン ({count})",
   "tree.hideEmptyProjects": "非表示に戻す",
   "tree.label": "サーバーとプロジェクト",
@@ -371,6 +383,10 @@
   "tree.loadingVersions": "ロードマップを取得しています…",
   "tree.navBack": "前の選択に戻る(Alt+←)",
   "tree.navForward": "次の選択に進む(Alt+→)",
+  "tree.news": "ニュース",
+  "tree.newsUnread": {
+    "other": "未読のニュース {count}件"
+  },
   "tree.noAccess": "このプロジェクトへのアクセス権がありません",
   "tree.noServers": "サーバーが未登録です。上の「サーバーを追加」から登録してください。",
   "tree.openServerSettings": "サーバー設定を開く",

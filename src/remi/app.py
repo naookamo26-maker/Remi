@@ -19,7 +19,7 @@ from remi.server.http import LocalServer
 from remi.store.db import SchemaTooNewError, open_database
 from remi.sync.worker import SyncManager
 from remi.system import windows
-from remi.system.notifier import PROTOCOL, Notifier, parse_open_url
+from remi.system.notifier import PROTOCOL, Notifier, parse_open_target
 from remi.system.scheduled_tasks import TaskScheduler, load_tasks
 from remi.system.update_check import create_watcher
 from remi.system.single_instance import SingleInstance
@@ -375,27 +375,28 @@ def run(argv: list[str]) -> int:
     # ウィンドウを作るまでに届いた前面表示の依頼は、覚えておいて起動時に表示する
     show_requested = threading.Event()
     show_target: list = []
-    # 通知を押して起動された(または起動中のRemiへ届いた)ときに開くチケット
-    open_target = parse_open_url(args.open) if args.open else None
-    pending_open: list[tuple[int, int]] = [open_target] if open_target else []
+    # 通知を押して起動された(または起動中のRemiへ届いた)ときに開くチケット・ニュース。
+    # ("open", サーバー, チケット) か ("open_news", サーバー, ニュース)(多重起動の依頼と同じ形)
+    open_target = parse_open_target(args.open) if args.open else None
+    pending_open: list[tuple[str, int, int]] = [open_target] if open_target else []
 
     def on_show(message: object = "show") -> None:
         if message == "quit":
             if len(show_target) > 2:
                 show_target[2]()  # 終了する(トレイへの格納ではなく、アプリを終わらせる)
             return
-        if isinstance(message, tuple) and message[0] == "open":
+        if isinstance(message, tuple) and message[0] in ("open", "open_news"):
             if len(show_target) > 1:
-                show_target[1](message[1], message[2])
+                show_target[1](message)
                 return
-            pending_open.append((message[1], message[2]))
+            pending_open.append(message)
         if show_target:
             show_target[0]()
         else:
             show_requested.set()
 
     single = SingleInstance()
-    if not single.acquire(on_show, ("open", *open_target) if open_target else "show"):
+    if not single.acquire(on_show, open_target or "show"):
         log.info("another instance is running; asked it to show itself")
         return 0
 
@@ -421,12 +422,19 @@ def run(argv: list[str]) -> int:
         window.show()
         ctx.bus.publish("openIssue", serverId=server_id, issueId=issue_id)
 
+    def open_news(server_id: int, news_id: int) -> None:
+        window.show()
+        ctx.bus.publish("openNews", serverId=server_id, newsId=news_id)
+
+    def open_target_(target: tuple[str, int, int]) -> None:
+        (open_issue if target[0] == "open" else open_news)(target[1], target[2])
+
     # 画面が立ち上がる前に届いた「チケットを開く」は、画面が起動時に受け取る(takePendingOpen)
     api.pending_open = pending_open
-    show_target.extend([window.show, open_issue, window.quit])
+    show_target.extend([window.show, open_target_, window.quit])
     # 通知センターでアプリ名・アイコンを出し、履歴から押しても届くよう、起動のたびに登録し直す
     windows.register_notifications(APP_USER_MODEL_ID, APP_NAME, WebviewWindow._icon_path(), PROTOCOL)
-    notifier = Notifier(ctx, api, open_issue)
+    notifier = Notifier(ctx, api, open_issue, on_open_news=open_news)
     tray = None
     if not args.browser:
         tray = Tray(ctx, on_open=window.show, on_sync=sync.sync_now, on_quit=window.quit, notifier=notifier,
